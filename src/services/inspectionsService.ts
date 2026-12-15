@@ -292,26 +292,3 @@ export async function seedSampleInspections(uid: string): Promise<WriteOutcome> 
     COLLECTION_NAME,
   );
 }
-
-export async function resetAllJumlahRodToZero(
-  records: GroundingRecord[],
-): Promise<{ updated: number; queuedOffline: boolean }> {
-  const targets = records.filter((r) => r.jumlahRod !== 0);
-  if (targets.length === 0) return { updated: 0, queuedOffline: false };
-
-  const batch = writeBatch(db);
-  targets.forEach((rec) => {
-    batch.update(doc(db, COLLECTION_NAME, rec.id), {
-      jumlahRod: 0,
-      updatedAt: serverTimestamp(),
-    });
-  });
-
-  const outcome = await awaitWriteWithOfflineFallback(
-    batch.commit(),
-    OperationType.UPDATE,
-    COLLECTION_NAME,
-  );
-
-  return { updated: targets.length, queuedOffline: outcome.queuedOffline };
-}

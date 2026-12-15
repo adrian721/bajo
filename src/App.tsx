@@ -29,7 +29,6 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   createInspection,
   deleteInspection,
-  resetAllJumlahRodToZero,
   seedSampleInspections,
   subscribeInspections,
   updateInspection,
@@ -441,31 +440,6 @@ export default function App() {
     }
   };
 
-  const nonZeroRodCount = useMemo(
-    () => records.filter((r) => r.jumlahRod !== 0).length,
-    [records],
-  );
-
-  const handleResetAllRodZero = async () => {
-    if (nonZeroRodCount === 0) {
-      showToast('Seluruh data jumlah rod sudah bernilai 0.');
-      return;
-    }
-    setSaving(true);
-    try {
-      const { updated, queuedOffline } = await resetAllJumlahRodToZero(records);
-      showToast(
-        queuedOffline
-          ? `${updated} data diubah ke rod = 0 (offline) — sinkron otomatis saat online.`
-          : `${updated} data jembatan berhasil diubah jumlah rod menjadi 0.`,
-      );
-    } catch (err) {
-      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const openNewSheet = () => {
     setEditingRecord(null);
     setIsSheetOpen(true);
@@ -753,16 +727,6 @@ export default function App() {
                   variant="compact"
                   onInstalled={() => showToast('Aplikasi berhasil dipasang di perangkat!')}
                 />
-                {nonZeroRodCount > 0 && (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleResetAllRodZero()}
-                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-600/30 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-50 sm:flex-none whitespace-nowrap"
-                  >
-                    Set Rod = 0 ({nonZeroRodCount})
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={handleExportExcel}
@@ -1100,17 +1064,6 @@ export default function App() {
                       variant="card"
                       onInstalled={() => showToast('Aplikasi Grounding 20kV berhasil dipasang!')}
                     />
-
-                    {nonZeroRodCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => void handleResetAllRodZero()}
-                        disabled={saving}
-                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-600/30 bg-amber-50 px-4 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-                      >
-                        Ubah Semua Jumlah Rod ke 0 ({nonZeroRodCount} Jembatan)
-                      </button>
-                    )}
 
                     {records.length === 0 && (
                       <button
