@@ -40,7 +40,6 @@ interface RecordsTableProps {
   onDelete: (id: string) => Promise<void>;
   onOpenNewForm: () => void;
   onSeedSamples: () => Promise<void>;
-  onImportG4Pdf: () => Promise<void>;
   onResetFilters: () => void;
 }
 
@@ -84,7 +83,6 @@ export function RecordsTable({
   onDelete,
   onOpenNewForm,
   onSeedSamples,
-  onImportG4Pdf,
   onResetFilters,
 }: RecordsTableProps) {
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
@@ -265,24 +263,17 @@ export function RecordsTable({
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
             <button
               type="button"
-              onClick={() => void onImportG4Pdf()}
+              onClick={onOpenNewForm}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-800"
             >
-              Impor Data PDF G4 (121 Jembatan)
-            </button>
-            <button
-              type="button"
-              onClick={onOpenNewForm}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50"
-            >
-              Catat Manual
+              Input Data Lapangan
             </button>
             <button
               type="button"
               onClick={() => void onSeedSamples()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
             >
-              Muat 8 Contoh
+              Muat 8 Data Contoh
             </button>
           </div>
         </div>
@@ -540,8 +531,18 @@ export function RecordsTable({
                 return (
                   <tr key={rec.id} className="transition-colors hover:bg-slate-50/90">
                     <td className="py-3 pl-4 pr-3 align-middle">
-                      <div className="font-mono text-sm font-bold text-slate-900">
-                        {rec.kodeJembatan}
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-sm font-bold text-slate-900">
+                          {rec.kodeJembatan}
+                        </span>
+                        {rec.hasPendingWrites && (
+                          <span
+                            title="Disimpan lokal, menunggu koneksi untuk sinkronisasi otomatis"
+                            className="text-[11px] font-semibold text-amber-700"
+                          >
+                            · Menunggu sinkron
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
                         <span className="max-w-[200px] truncate">{rec.lokasi || 'Tanpa lokasi'}</span>
@@ -878,6 +879,12 @@ export function RecordsTable({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-500">{rec.tanggalUkur}</span>
+                {rec.hasPendingWrites && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-amber-700">Menunggu sinkron</span>
+                  </>
+                )}
               </div>
 
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">

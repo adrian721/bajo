@@ -18,12 +18,52 @@ import {
   GroundingRecord,
   INITIAL_SAMPLE_RECORDS,
   IssueCategory,
+  SyncMetadata,
   getTodayIsoDate,
 } from '../types/grounding';
-import { G4_PDF_RECORDS } from '../data/g4PdfData';
 import { OperationType, handleFirestoreError } from '../utils/firestoreErrors';
 
 const COLLECTION_NAME = 'inspections';
+
+export interface WriteOutcome {
+  queuedOffline: boolean;
+}
+
+async function awaitWriteWithOfflineFallback(
+  writePromise: Promise<void>,
+  operation: OperationType,
+  path: string,
+): Promise<WriteOutcome> {
+  const isBrowserOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+  const timeoutMs = isBrowserOffline ? 150 : 3000;
+
+  let settled = false;
+  const guardedPromise = writePromise.then(
+    () => {
+      settled = true;
+      return { queuedOffline: false } satisfies WriteOutcome;
+    },
+    (error) => {
+      settled = true;
+      handleFirestoreError(error, operation, path);
+    },
+  );
+
+  // Ensure background sync errors never cause unhandled promise rejections
+  guardedPromise.catch((err) => {
+    if (settled) {
+      console.error('Kesalahan sinkronisasi Firestore tertunda:', err);
+    }
+  });
+
+  const fallbackTimer = new Promise<WriteOutcome>((resolve) => {
+    window.setTimeout(() => {
+      resolve({ queuedOffline: true });
+    }, timeoutMs);
+  });
+
+  return Promise.race([guardedPromise, fallbackTimer]);
+}
 
 function clampNumber(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
@@ -79,7 +119,11 @@ export function sanitizeInspectionInput(
   };
 }
 
-function mapSnapshotDoc(id: string, raw: Record<string, unknown>): GroundingRecord {
+function mapSnapshotDoc(
+  id: string,
+  raw: Record<string, unknown>,
+  hasPendingWrites: boolean,
+): GroundingRecord {
   const updatedAtRaw = raw.updatedAt;
   let updatedAt = new Date().toISOString();
   if (updatedAtRaw instanceof Timestamp) {
@@ -107,12 +151,13 @@ function mapSnapshotDoc(id: string, raw: Record<string, unknown>): GroundingReco
     catatan: String(raw.catatan ?? ''),
     tanggalUkur: String(raw.tanggalUkur ?? getTodayIsoDate()),
     updatedAt,
+    hasPendingWrites,
   };
 }
 
 export function subscribeInspections(
   uid: string,
-  onData: (records: GroundingRecord[]) => void,
+  onData: (records: GroundingRecord[], meta: SyncMetadata) => void,
   onError: (err: Error) => void,
 ): () => void {
   const q = query(
@@ -123,12 +168,20 @@ export function subscribeInspections(
 
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
-      const items = snapshot.docs.map((d) =>
-        mapSnapshotDoc(d.id, d.data() as Record<string, unknown>),
-      );
+      let pendingCount = 0;
+      const items = snapshot.docs.map((d) => {
+        const pending = d.metadata.hasPendingWrites;
+        if (pending) pendingCount += 1;
+        return mapSnapshotDoc(d.id, d.data() as Record<string, unknown>, pending);
+      });
       items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      onData(items);
+      onData(items, {
+        fromCache: snapshot.metadata.fromCache,
+        hasPendingWrites: snapshot.metadata.hasPendingWrites || pendingCount > 0,
+        pendingCount,
+      });
     },
     (error) => {
       try {
@@ -143,69 +196,70 @@ export function subscribeInspections(
 export async function createInspection(
   uid: string,
   data: Omit<GroundingRecord, 'id' | 'updatedAt'>,
-): Promise<string> {
+): Promise<WriteOutcome & { id: string }> {
   const id = `insp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const path = `${COLLECTION_NAME}/${id}`;
   const clean = sanitizeInspectionInput(data);
 
-  try {
-    await setDoc(doc(db, COLLECTION_NAME, id), {
+  const outcome = await awaitWriteWithOfflineFallback(
+    setDoc(doc(db, COLLECTION_NAME, id), {
       ...clean,
       ownerId: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+    }),
+    OperationType.CREATE,
+    path,
+  );
+
+  return { id, ...outcome };
 }
 
 export async function updateInspection(
   id: string,
   data: Omit<GroundingRecord, 'id' | 'updatedAt'>,
-): Promise<void> {
+): Promise<WriteOutcome> {
   const path = `${COLLECTION_NAME}/${id}`;
   const clean = sanitizeInspectionInput(data);
 
-  try {
-    await updateDoc(doc(db, COLLECTION_NAME, id), {
+  return awaitWriteWithOfflineFallback(
+    updateDoc(doc(db, COLLECTION_NAME, id), {
       ...clean,
       updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+    }),
+    OperationType.UPDATE,
+    path,
+  );
 }
 
 export async function updateQuickMeasurements(
   id: string,
   points: Pick<GroundingRecord, 'f1a' | 'f1b' | 'f2a' | 'f2b'>,
-): Promise<void> {
+): Promise<WriteOutcome> {
   const path = `${COLLECTION_NAME}/${id}`;
-  try {
-    await updateDoc(doc(db, COLLECTION_NAME, id), {
+  return awaitWriteWithOfflineFallback(
+    updateDoc(doc(db, COLLECTION_NAME, id), {
       f1a: sanitizeOhm(points.f1a),
       f1b: sanitizeOhm(points.f1b),
       f2a: sanitizeOhm(points.f2a),
       f2b: sanitizeOhm(points.f2b),
       updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+    }),
+    OperationType.UPDATE,
+    path,
+  );
 }
 
-export async function deleteInspection(id: string): Promise<void> {
+export async function deleteInspection(id: string): Promise<WriteOutcome> {
   const path = `${COLLECTION_NAME}/${id}`;
-  try {
-    await deleteDoc(doc(db, COLLECTION_NAME, id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  return awaitWriteWithOfflineFallback(
+    deleteDoc(doc(db, COLLECTION_NAME, id)),
+    OperationType.DELETE,
+    path,
+  );
 }
 
-export async function seedSampleInspections(uid: string): Promise<void> {
+export async function seedSampleInspections(uid: string): Promise<WriteOutcome> {
   const batch = writeBatch(db);
   INITIAL_SAMPLE_RECORDS.slice(0, 8).forEach((sample, idx) => {
     const id = `sample_${Date.now()}_${idx}`;
@@ -232,61 +286,18 @@ export async function seedSampleInspections(uid: string): Promise<void> {
     });
   });
 
-  try {
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, COLLECTION_NAME);
-  }
-}
-
-export async function importG4PdfRecords(
-  uid: string,
-  existingRecords: GroundingRecord[],
-): Promise<{ inserted: number; skipped: number }> {
-  const existingKeys = new Set(
-    existingRecords.map(
-      (r) => `${r.kodeJembatan.trim().toUpperCase()}|${r.lokasi.trim().toLowerCase()}`,
-    ),
+  return awaitWriteWithOfflineFallback(
+    batch.commit(),
+    OperationType.WRITE,
+    COLLECTION_NAME,
   );
-
-  const toInsert = G4_PDF_RECORDS.filter((row) => {
-    const key = `${row.kodeJembatan.trim().toUpperCase()}|${row.lokasi.trim().toLowerCase()}`;
-    return !existingKeys.has(key);
-  });
-
-  if (toInsert.length === 0) {
-    return { inserted: 0, skipped: G4_PDF_RECORDS.length };
-  }
-
-  const batch = writeBatch(db);
-  const stamp = Date.now();
-  toInsert.forEach((row, idx) => {
-    const id = `g4_${stamp}_${idx}`;
-    const clean = sanitizeInspectionInput(row);
-    batch.set(doc(db, COLLECTION_NAME, id), {
-      ...clean,
-      ownerId: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  });
-
-  try {
-    await batch.commit();
-    return {
-      inserted: toInsert.length,
-      skipped: G4_PDF_RECORDS.length - toInsert.length,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, COLLECTION_NAME);
-  }
 }
 
 export async function resetAllJumlahRodToZero(
   records: GroundingRecord[],
-): Promise<number> {
+): Promise<{ updated: number; queuedOffline: boolean }> {
   const targets = records.filter((r) => r.jumlahRod !== 0);
-  if (targets.length === 0) return 0;
+  if (targets.length === 0) return { updated: 0, queuedOffline: false };
 
   const batch = writeBatch(db);
   targets.forEach((rec) => {
@@ -296,10 +307,11 @@ export async function resetAllJumlahRodToZero(
     });
   });
 
-  try {
-    await batch.commit();
-    return targets.length;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, COLLECTION_NAME);
-  }
+  const outcome = await awaitWriteWithOfflineFallback(
+    batch.commit(),
+    OperationType.UPDATE,
+    COLLECTION_NAME,
+  );
+
+  return { updated: targets.length, queuedOffline: outcome.queuedOffline };
 }

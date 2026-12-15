@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e40af" />
+      <stop offset="100%" stop-color="#1d4ed8" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <!-- Grounding symbol (vertical rod + 3 horizontal earth bars) -->
+  <line x1="256" y1="138" x2="256" y2="274" stroke="#ffffff" stroke-width="28" stroke-linecap="round" />
+  <line x1="142" y1="274" x2="370" y2="274" stroke="#ffffff" stroke-width="28" stroke-linecap="round" />
+  <line x1="180" y1="328" x2="332" y2="328" stroke="#ffffff" stroke-width="28" stroke-linecap="round" />
+  <line x1="218" y1="382" x2="294" y2="382" stroke="#ffffff" stroke-width="28" stroke-linecap="round" />
+  <!-- High-voltage 20kV spark accent -->
+  <polygon points="342,96 292,174 334,174 310,236 378,150 334,150" fill="#fde047" />
+</svg>

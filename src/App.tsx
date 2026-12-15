@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -15,18 +15,20 @@ import {
   LogOut,
   Plus,
   PlusCircle,
+  RefreshCw,
   Search,
-  Upload,
+  WifiOff,
 } from 'lucide-react';
 import { AnalyticsView } from './components/AnalyticsView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickEntrySheet } from './components/QuickEntrySheet';
 import { RecordsTable, SortDirection, SortField } from './components/RecordsTable';
 import { StandardsGuideView } from './components/StandardsGuideView';
 import { auth, googleProvider } from './firebase';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   createInspection,
   deleteInspection,
-  importG4PdfRecords,
   resetAllJumlahRodToZero,
   seedSampleInspections,
   subscribeInspections,
@@ -38,6 +40,7 @@ import {
   IssueCategory,
   KENDALA_OPTIONS,
   STANDAR_OHM,
+  SyncMetadata,
   compareInspectionRecords,
   extractGroupCode,
   formatKendalaDisplay,
@@ -65,12 +68,19 @@ export default function App() {
   const [records, setRecords] = useState<GroundingRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState<boolean>(false);
   const [firestoreError, setFirestoreError] = useState<Error | null>(null);
+  const [syncMeta, setSyncMeta] = useState<SyncMetadata>({
+    fromCache: false,
+    hasPendingWrites: false,
+    pendingCount: 0,
+  });
+
+  const isOnline = useOnlineStatus();
+  const wasPendingRef = useRef<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('rekap');
   const [isSheetOpen, setIsSheetOpen] = useState<boolean>(false);
   const [editingRecord, setEditingRecord] = useState<GroundingRecord | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
-  const [importingG4, setImportingG4] = useState<boolean>(false);
 
   // Filter & Sort states
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -95,6 +105,8 @@ export default function App() {
       if (!nextUser) {
         setRecords([]);
         setLoadingRecords(false);
+        setSyncMeta({ fromCache: false, hasPendingWrites: false, pendingCount: 0 });
+        wasPendingRef.current = false;
       }
     });
     return unsubscribe;
@@ -105,9 +117,15 @@ export default function App() {
     setLoadingRecords(true);
     const unsubscribe = subscribeInspections(
       user.uid,
-      (items) => {
+      (items, meta) => {
         setRecords(items);
+        setSyncMeta(meta);
         setLoadingRecords(false);
+
+        if (wasPendingRef.current && !meta.hasPendingWrites && !meta.fromCache) {
+          setToastMessage('Sinkronisasi otomatis selesai — seluruh data tersimpan ke database.');
+        }
+        wasPendingRef.current = meta.hasPendingWrites;
       },
       (err) => {
         setLoadingRecords(false);
@@ -119,7 +137,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const timer = window.setTimeout(() => setToastMessage(''), 3200);
+    const timer = window.setTimeout(() => setToastMessage(''), 3500);
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
@@ -345,17 +363,25 @@ export default function App() {
     setSaving(true);
     try {
       if (existingId) {
-        await updateInspection(existingId, data);
+        const { queuedOffline } = await updateInspection(existingId, data);
         setEditingRecord(null);
         setIsSheetOpen(false);
-        showToast(`Data ${data.kodeJembatan} diperbarui di Firestore.`);
+        showToast(
+          queuedOffline
+            ? `Perubahan ${data.kodeJembatan} disimpan lokal (offline) — sinkron otomatis saat online.`
+            : `Data ${data.kodeJembatan} diperbarui di Firestore.`,
+        );
       } else {
-        await createInspection(user.uid, data);
+        const { queuedOffline } = await createInspection(user.uid, data);
         if (!keepOpen) {
           setIsSheetOpen(false);
           setActiveTab('rekap');
         }
-        showToast(`Data ${data.kodeJembatan} tersimpan ke Firestore.`);
+        showToast(
+          queuedOffline
+            ? `Data ${data.kodeJembatan} disimpan lokal (offline) — sinkron otomatis saat online.`
+            : `Data ${data.kodeJembatan} tersimpan ke Firestore.`,
+        );
       }
     } catch (err) {
       setFirestoreError(err instanceof Error ? err : new Error(String(err)));
@@ -369,8 +395,12 @@ export default function App() {
     data: Omit<GroundingRecord, 'id' | 'updatedAt'>,
   ) => {
     try {
-      await updateInspection(id, data);
-      showToast(`Perubahan ${data.kodeJembatan} disimpan.`);
+      const { queuedOffline } = await updateInspection(id, data);
+      showToast(
+        queuedOffline
+          ? `${data.kodeJembatan} disimpan offline — akan sinkron otomatis saat online.`
+          : `Perubahan ${data.kodeJembatan} disimpan.`,
+      );
     } catch (err) {
       setFirestoreError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -379,12 +409,16 @@ export default function App() {
   const handleDeleteRecord = async (id: string) => {
     const target = records.find((r) => r.id === id);
     try {
-      await deleteInspection(id);
+      const { queuedOffline } = await deleteInspection(id);
       if (editingRecord?.id === id) {
         setEditingRecord(null);
         setIsSheetOpen(false);
       }
-      showToast(`Data ${target?.kodeJembatan ?? ''} dihapus.`);
+      showToast(
+        queuedOffline
+          ? `Data ${target?.kodeJembatan ?? ''} dihapus lokal — sinkron otomatis saat online.`
+          : `Data ${target?.kodeJembatan ?? ''} dihapus.`,
+      );
     } catch (err) {
       setFirestoreError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -394,33 +428,16 @@ export default function App() {
     if (!user?.uid) return;
     setSaving(true);
     try {
-      await seedSampleInspections(user.uid);
-      showToast('8 data contoh lapangan berhasil disimpan ke Firestore.');
+      const { queuedOffline } = await seedSampleInspections(user.uid);
+      showToast(
+        queuedOffline
+          ? '8 data contoh disimpan lokal (offline) — akan sinkron otomatis saat online.'
+          : '8 data contoh lapangan berhasil disimpan ke Firestore.',
+      );
     } catch (err) {
       setFirestoreError(err instanceof Error ? err : new Error(String(err)));
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleImportG4Pdf = async () => {
-    if (!user?.uid) return;
-    setImportingG4(true);
-    try {
-      const result = await importG4PdfRecords(user.uid, records);
-      if (result.inserted === 0) {
-        showToast('Seluruh 121 data jembatan PDF G4 sudah ada di Firestore.');
-      } else {
-        showToast(
-          `${result.inserted} jembatan dari PDF G4 berhasil diimpor ke Firestore${
-            result.skipped > 0 ? ` (${result.skipped} sudah ada)` : ''
-          }.`,
-        );
-      }
-    } catch (err) {
-      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
-      setImportingG4(false);
     }
   };
 
@@ -436,8 +453,12 @@ export default function App() {
     }
     setSaving(true);
     try {
-      const updated = await resetAllJumlahRodToZero(records);
-      showToast(`${updated} data jembatan berhasil diubah jumlah rod menjadi 0.`);
+      const { updated, queuedOffline } = await resetAllJumlahRodToZero(records);
+      showToast(
+        queuedOffline
+          ? `${updated} data diubah ke rod = 0 (offline) — sinkron otomatis saat online.`
+          : `${updated} data jembatan berhasil diubah jumlah rod menjadi 0.`,
+      );
     } catch (err) {
       setFirestoreError(err instanceof Error ? err : new Error(String(err)));
     } finally {
@@ -651,18 +672,59 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleSignIn()}
-              disabled={signingIn}
+              disabled={signingIn || !isOnline}
               className="mt-6 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white transition-transform hover:bg-blue-800 active:scale-[0.98] disabled:opacity-50"
             >
               <LogIn className="h-4 w-4" aria-hidden="true" />
-              {signingIn ? 'Memproses Masuk...' : 'Masuk dengan Akun Google'}
+              {!isOnline
+                ? 'Butuh Koneksi untuk Masuk Pertama Kali'
+                : signingIn
+                  ? 'Memproses Masuk...'
+                  : 'Masuk dengan Akun Google'}
             </button>
+
+            <div className="mt-3">
+              <PWAInstallButton variant="card" />
+            </div>
           </section>
         )}
 
         {/* Authenticated Android & Desktop Workspace */}
         {authReady && user && (
           <>
+            {/* PWA Install Banner (auto-hides once installed) */}
+            <PWAInstallButton
+              variant="banner"
+              onInstalled={() => showToast('Aplikasi Grounding 20kV berhasil dipasang!')}
+            />
+
+            {/* Offline & Auto-Sync Banner */}
+            {(!isOnline || syncMeta.hasPendingWrites) && (
+              <div
+                role="status"
+                className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-medium ${
+                  !isOnline
+                    ? 'border-amber-200 bg-amber-50 text-amber-950'
+                    : 'border-blue-200 bg-blue-50 text-blue-950'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  {!isOnline ? (
+                    <WifiOff className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-blue-700" aria-hidden="true" />
+                  )}
+                  <span>
+                    {!isOnline
+                      ? syncMeta.pendingCount > 0
+                        ? `Mode Offline — ${syncMeta.pendingCount} perubahan tersimpan lokal & akan sinkron otomatis saat online.`
+                        : 'Mode Offline — Anda tetap dapat membaca, menambah, mengubah data, & ekspor PDF/Excel. Sinkronisasi berjalan otomatis saat online.'
+                      : `Menyinkronkan ${syncMeta.pendingCount > 0 ? syncMeta.pendingCount : ''} perubahan lokal ke database Firestore...`}
+                  </span>
+                </div>
+              </div>
+            )}
+
             {/* Workspace Header + Export & Account Strip */}
             <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
               <div className="min-w-0">
@@ -685,8 +747,12 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Export & Import Buttons (Desktop + Mobile quick access) */}
+              {/* Export & Install Buttons */}
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <PWAInstallButton
+                  variant="compact"
+                  onInstalled={() => showToast('Aplikasi berhasil dipasang di perangkat!')}
+                />
                 {nonZeroRodCount > 0 && (
                   <button
                     type="button"
@@ -697,15 +763,6 @@ export default function App() {
                     Set Rod = 0 ({nonZeroRodCount})
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={importingG4}
-                  onClick={() => void handleImportG4Pdf()}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-blue-700/20 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100 disabled:opacity-50 sm:flex-none whitespace-nowrap"
-                >
-                  <Upload className="h-4 w-4 text-blue-700" aria-hidden="true" />
-                  {importingG4 ? 'Mengimpor...' : 'Impor PDF G4 (121)'}
-                </button>
                 <button
                   type="button"
                   onClick={handleExportExcel}
@@ -991,7 +1048,6 @@ export default function App() {
                   onDelete={handleDeleteRecord}
                   onOpenNewForm={openNewSheet}
                   onSeedSamples={handleSeedSamples}
-                  onImportG4Pdf={handleImportG4Pdf}
                   onResetFilters={resetFilters}
                 />
               </div>
@@ -1018,7 +1074,7 @@ export default function App() {
                     Ekspor Laporan Lapangan
                   </h2>
                   <p className="mt-1 text-sm text-slate-500">
-                    Unduh laporan hasil ukur F1a–F2b dan rekap kendala ({filteredRecords.length} jembatan).
+                    Unduh laporan hasil ukur F1a–F2b dan rekap kendala ({filteredRecords.length} jembatan). Berjalan penuh meskipun sedang offline.
                   </p>
                   <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <button
@@ -1040,6 +1096,11 @@ export default function App() {
                   </div>
 
                   <div className="mt-4 border-t border-slate-100 pt-4 space-y-2.5">
+                    <PWAInstallButton
+                      variant="card"
+                      onInstalled={() => showToast('Aplikasi Grounding 20kV berhasil dipasang!')}
+                    />
+
                     {nonZeroRodCount > 0 && (
                       <button
                         type="button"
@@ -1050,18 +1111,6 @@ export default function App() {
                         Ubah Semua Jumlah Rod ke 0 ({nonZeroRodCount} Jembatan)
                       </button>
                     )}
-
-                    <button
-                      type="button"
-                      onClick={() => void handleImportG4Pdf()}
-                      disabled={importingG4}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-blue-700/20 bg-blue-50 px-4 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
-                    >
-                      <Upload className="h-4 w-4" aria-hidden="true" />
-                      {importingG4
-                        ? 'Mengimpor 121 Data PDF G4...'
-                        : 'Impor 121 Jembatan dari PDF G4 ke Firestore'}
-                    </button>
 
                     {records.length === 0 && (
                       <button

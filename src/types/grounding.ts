@@ -31,6 +31,13 @@ export interface GroundingRecord {
   catatan: string;
   tanggalUkur: string;
   updatedAt: string;
+  hasPendingWrites?: boolean;
+}
+
+export interface SyncMetadata {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+  pendingCount: number;
 }
 
 export interface GroundingFormValues {
