@@ -1,0 +1,118 @@
+{
+  "entities": {
+    "Inspection": {
+      "title": "Inspection",
+      "description": "Data inspeksi lapangan rod grounding jembatan kabel 20kV termasuk status koneksi, kendala, dan nilai ukur tahanan F1a–F2b.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID petugas lapangan pemilik dokumen."
+        },
+        "kodeJembatan": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Kode unik jembatan kabel 20kV (misal JK-20KV-001)."
+        },
+        "lokasi": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Lokasi atau nama penyulang jembatan kabel."
+        },
+        "bentang": {
+          "type": "number",
+          "description": "Panjang bentang jembatan kabel dalam meter (> 0, <= 5000)."
+        },
+        "jumlahRod": {
+          "type": "integer",
+          "description": "Jumlah batang rod grounding terpasang (>= 1, <= 200)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["terkoneksi", "tidak_terkoneksi"],
+          "maxLength": 30,
+          "description": "Status koneksi grounding: Terkoneksi (Finish) atau Tidak Terkoneksi."
+        },
+        "kendala": {
+          "type": "string",
+          "enum": ["", "Material", "Kupingan", "Pipa belum ready", "Lainnya"],
+          "maxLength": 40,
+          "description": "Kategori kendala saat status Tidak Terkoneksi."
+        },
+        "kendalaLainnya": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Keterangan tambahan saat kendala dipilih Lainnya."
+        },
+        "f1a": {
+          "type": "number",
+          "description": "Hasil ukur titik F1a dalam Ohm (nullable jika belum diukur)."
+        },
+        "f1b": {
+          "type": "number",
+          "description": "Hasil ukur titik F1b dalam Ohm (nullable jika belum diukur)."
+        },
+        "f2a": {
+          "type": "number",
+          "description": "Hasil ukur titik F2a dalam Ohm (nullable jika belum diukur)."
+        },
+        "f2b": {
+          "type": "number",
+          "description": "Hasil ukur titik F2b dalam Ohm (nullable jika belum diukur)."
+        },
+        "catatan": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Catatan tambahan hasil pemeriksaan lapangan."
+        },
+        "tanggalUkur": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Tanggal pengukuran lapangan format YYYY-MM-DD."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat data dibuat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat data terakhir diperbarui."
+        }
+      },
+      "required": [
+        "ownerId",
+        "kodeJembatan",
+        "lokasi",
+        "bentang",
+        "jumlahRod",
+        "status",
+        "kendala",
+        "kendalaLainnya",
+        "f1a",
+        "f1b",
+        "f2a",
+        "f2b",
+        "catatan",
+        "tanggalUkur",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/inspections/{inspectionId}": {
+      "schema": {
+        "$ref": "#/entities/Inspection"
+      },
+      "description": "Koleksi dokumen pendataan lapangan rod grounding jembatan kabel 20kV per petugas lapangan."
+    }
+  }
+}

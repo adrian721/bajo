@@ -1,0 +1,6 @@
+{
+  "name": "Grounding 20kV — Pendataan Rod Jembatan Kabel",
+  "description": "Aplikasi pendataan lapangan rod grounding jembatan kabel 20kV dengan input cepat, indikator standar <= 5 Ohm, analitik kendala, serta ekspor PDF dan Excel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

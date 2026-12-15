@@ -1,0 +1,168 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidOhmOrNull(val) {
+      return val == null || ((val is int || val is float) && val >= 0 && val <= 9999);
+    }
+
+    function isValidInspection(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'kodeJembatan',
+          'lokasi',
+          'bentang',
+          'jumlahRod',
+          'status',
+          'kendala',
+          'kendalaLainnya',
+          'f1a',
+          'f1b',
+          'f2a',
+          'f2b',
+          'catatan',
+          'tanggalUkur',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'kodeJembatan',
+          'lokasi',
+          'bentang',
+          'jumlahRod',
+          'status',
+          'kendala',
+          'kendalaLainnya',
+          'f1a',
+          'f1b',
+          'f2a',
+          'f2b',
+          'catatan',
+          'tanggalUkur',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && data.kodeJembatan is string
+        && data.kodeJembatan.size() >= 1
+        && data.kodeJembatan.size() <= 40
+        && data.lokasi is string
+        && data.lokasi.size() <= 160
+        && (data.bentang is int || data.bentang is float)
+        && data.bentang > 0
+        && data.bentang <= 5000
+        && data.jumlahRod is int
+        && data.jumlahRod >= 1
+        && data.jumlahRod <= 200
+        && data.status is string
+        && data.status.size() <= 30
+        && data.status in ['terkoneksi', 'tidak_terkoneksi']
+        && data.kendala is string
+        && data.kendala.size() <= 40
+        && data.kendala in ['', 'Material', 'Kupingan', 'Pipa belum ready', 'Lainnya']
+        && data.kendalaLainnya is string
+        && data.kendalaLainnya.size() <= 200
+        && (
+          (data.status == 'terkoneksi' && data.kendala == '' && data.kendalaLainnya == '')
+          || (
+            data.status == 'tidak_terkoneksi'
+            && data.kendala != ''
+            && (data.kendala != 'Lainnya' || data.kendalaLainnya.size() >= 1)
+          )
+        )
+        && isValidOhmOrNull(data.f1a)
+        && isValidOhmOrNull(data.f1b)
+        && isValidOhmOrNull(data.f2a)
+        && isValidOhmOrNull(data.f2b)
+        && data.catatan is string
+        && data.catatan.size() <= 300
+        && data.tanggalUkur is string
+        && data.tanggalUkur.size() == 10
+        && data.tanggalUkur.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isQuickMeasurementUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'f1a',
+        'f1b',
+        'f2a',
+        'f2b',
+        'updatedAt'
+      ]);
+    }
+
+    function isFullInspectionUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'kodeJembatan',
+        'lokasi',
+        'bentang',
+        'jumlahRod',
+        'status',
+        'kendala',
+        'kendalaLainnya',
+        'f1a',
+        'f1b',
+        'f2a',
+        'f2b',
+        'catatan',
+        'tanggalUkur',
+        'updatedAt'
+      ]);
+    }
+
+    match /inspections/{inspectionId} {
+      allow get: if isSignedIn()
+        && isValidId(inspectionId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(inspectionId)
+        && isValidInspection(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(inspectionId)
+        && isValidInspection(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isQuickMeasurementUpdate() || isFullInspectionUpdate());
+
+      allow delete: if isSignedIn()
+        && isValidId(inspectionId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}
