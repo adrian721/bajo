@@ -40,6 +40,7 @@ interface RecordsTableProps {
   onDelete: (id: string) => Promise<void>;
   onOpenNewForm: () => void;
   onSeedSamples: () => Promise<void>;
+  onImportG4Pdf: () => Promise<void>;
   onResetFilters: () => void;
 }
 
@@ -83,6 +84,7 @@ export function RecordsTable({
   onDelete,
   onOpenNewForm,
   onSeedSamples,
+  onImportG4Pdf,
   onResetFilters,
 }: RecordsTableProps) {
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
@@ -108,23 +110,21 @@ export function RecordsTable({
     if (!draft) return;
 
     const kode = draft.kodeJembatan.trim().toUpperCase();
-    const bentangNum = Number(draft.bentang.replace(',', '.'));
-    const rodNum = Number(draft.jumlahRod);
+    const rawBentang = draft.bentang.trim().replace(',', '.');
+    const bentangNum = rawBentang === '' ? 0 : Number(rawBentang);
+    const rawRod = draft.jumlahRod.trim();
+    const rodNum = rawRod === '' ? 0 : Number(rawRod);
 
     if (!kode) {
       setInlineError('Kode Jembatan wajib diisi.');
       return;
     }
-    if (!Number.isFinite(bentangNum) || bentangNum <= 0) {
-      setInlineError('Bentang harus > 0 meter.');
+    if (!Number.isFinite(bentangNum) || bentangNum < 0) {
+      setInlineError('Bentang harus angka ≥ 0.');
       return;
     }
-    if (!Number.isInteger(rodNum) || rodNum < 1) {
-      setInlineError('Jumlah rod minimal 1.');
-      return;
-    }
-    if (draft.status === ConnectionStatus.DISCONNECTED && !draft.kendala) {
-      setInlineError('Pilih kendala terlebih dahulu.');
+    if (!Number.isInteger(rodNum) || rodNum < 0) {
+      setInlineError('Jumlah rod harus bilangan bulat ≥ 0.');
       return;
     }
     if (
@@ -265,17 +265,24 @@ export function RecordsTable({
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
             <button
               type="button"
-              onClick={onOpenNewForm}
+              onClick={() => void onImportG4Pdf()}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-800"
             >
-              Catat Jembatan Pertama
+              Impor Data PDF G4 (121 Jembatan)
+            </button>
+            <button
+              type="button"
+              onClick={onOpenNewForm}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50"
+            >
+              Catat Manual
             </button>
             <button
               type="button"
               onClick={() => void onSeedSamples()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50"
             >
-              Muat 8 Data Contoh
+              Muat 8 Contoh
             </button>
           </div>
         </div>
@@ -425,7 +432,7 @@ export function RecordsTable({
                       <td className="px-3 py-2.5 text-right align-top">
                         <input
                           type="number"
-                          min={1}
+                          min={0}
                           value={draft.jumlahRod}
                           onChange={(e) => setDraft({ ...draft, jumlahRod: e.target.value })}
                           onKeyDown={(e) => handleInlineKeyDown(e, rec)}
@@ -468,6 +475,7 @@ export function RecordsTable({
                               }
                               className="rounded-lg border border-amber-300 bg-amber-50/70 px-2 py-1 text-xs font-medium text-amber-900"
                             >
+                              <option value="">Belum dipilih</option>
                               {KENDALA_OPTIONS.map((opt) => (
                                 <option key={opt} value={opt}>
                                   {opt}
@@ -542,7 +550,7 @@ export function RecordsTable({
                       </div>
                     </td>
                     <td className="px-3 py-3 text-right align-middle font-mono text-sm tabular-nums text-slate-700 whitespace-nowrap">
-                      {rec.bentang} m
+                      {rec.bentang > 0 ? `${rec.bentang} m` : '—'}
                     </td>
                     <td className="px-3 py-3 text-right align-middle font-mono text-sm tabular-nums text-slate-700 whitespace-nowrap">
                       {rec.jumlahRod}
@@ -719,7 +727,7 @@ export function RecordsTable({
                     <label className="mb-1 block text-[11px] font-semibold text-slate-600">Rod</label>
                     <input
                       type="number"
-                      min={1}
+                      min={0}
                       value={draft.jumlahRod}
                       onChange={(e) => setDraft({ ...draft, jumlahRod: e.target.value })}
                       className="min-h-[44px] w-full rounded-xl border border-slate-300 px-2.5 font-mono text-xs tabular-nums"
@@ -759,6 +767,7 @@ export function RecordsTable({
                       }
                       className="min-h-[44px] w-full rounded-xl border border-amber-300 bg-amber-50/70 px-3 text-xs font-semibold text-amber-900"
                     >
+                      <option value="">Kendala: Belum dipilih</option>
                       {KENDALA_OPTIONS.map((opt) => (
                         <option key={opt} value={opt}>
                           Kendala: {opt}
@@ -861,7 +870,7 @@ export function RecordsTable({
               {/* Clean Unboxed Metadata Line */}
               <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-slate-100 pt-2.5 text-xs text-slate-600">
                 <span>
-                  Bentang <strong className="font-mono tabular-nums text-slate-900">{rec.bentang} m</strong>
+                  Bentang <strong className="font-mono tabular-nums text-slate-900">{rec.bentang > 0 ? `${rec.bentang} m` : '—'}</strong>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>

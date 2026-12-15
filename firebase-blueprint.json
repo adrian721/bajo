@@ -25,11 +25,11 @@
         },
         "bentang": {
           "type": "number",
-          "description": "Panjang bentang jembatan kabel dalam meter (> 0, <= 5000)."
+          "description": "Panjang bentang jembatan kabel (0 jika belum diukur, <= 5000)."
         },
         "jumlahRod": {
           "type": "integer",
-          "description": "Jumlah batang rod grounding terpasang (>= 1, <= 200)."
+          "description": "Jumlah batang rod grounding terpasang (>= 0, <= 200)."
         },
         "status": {
           "type": "string",
@@ -41,7 +41,7 @@
           "type": "string",
           "enum": ["", "Material", "Kupingan", "Pipa belum ready", "Lainnya"],
           "maxLength": 40,
-          "description": "Kategori kendala saat status Tidak Terkoneksi."
+          "description": "Kategori kendala saat status Tidak Terkoneksi (kosong jika belum dicek)."
         },
         "kendalaLainnya": {
           "type": "string",

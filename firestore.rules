@@ -74,10 +74,10 @@ service cloud.firestore {
         && data.lokasi is string
         && data.lokasi.size() <= 160
         && (data.bentang is int || data.bentang is float)
-        && data.bentang > 0
+        && data.bentang >= 0
         && data.bentang <= 5000
         && data.jumlahRod is int
-        && data.jumlahRod >= 1
+        && data.jumlahRod >= 0
         && data.jumlahRod <= 200
         && data.status is string
         && data.status.size() <= 30
@@ -91,7 +91,6 @@ service cloud.firestore {
           (data.status == 'terkoneksi' && data.kendala == '' && data.kendalaLainnya == '')
           || (
             data.status == 'tidak_terkoneksi'
-            && data.kendala != ''
             && (data.kendala != 'Lainnya' || data.kendalaLainnya.size() >= 1)
           )
         )
@@ -114,6 +113,13 @@ service cloud.firestore {
         'f1b',
         'f2a',
         'f2b',
+        'updatedAt'
+      ]);
+    }
+
+    function isBulkRodResetUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'jumlahRod',
         'updatedAt'
       ]);
     }
@@ -158,7 +164,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isQuickMeasurementUpdate() || isFullInspectionUpdate());
+        && (isQuickMeasurementUpdate() || isBulkRodResetUpdate() || isFullInspectionUpdate());
 
       allow delete: if isSignedIn()
         && isValidId(inspectionId)

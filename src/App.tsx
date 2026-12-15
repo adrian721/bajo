@@ -6,7 +6,9 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardList,
+  Copy,
   Database,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   LogIn,
@@ -14,6 +16,7 @@ import {
   Plus,
   PlusCircle,
   Search,
+  Upload,
 } from 'lucide-react';
 import { AnalyticsView } from './components/AnalyticsView';
 import { QuickEntrySheet } from './components/QuickEntrySheet';
@@ -23,6 +26,8 @@ import { auth, googleProvider } from './firebase';
 import {
   createInspection,
   deleteInspection,
+  importG4PdfRecords,
+  resetAllJumlahRodToZero,
   seedSampleInspections,
   subscribeInspections,
   updateInspection,
@@ -33,8 +38,12 @@ import {
   IssueCategory,
   KENDALA_OPTIONS,
   STANDAR_OHM,
+  compareInspectionRecords,
+  extractGroupCode,
   formatKendalaDisplay,
   getRecordMetrics,
+  matchesGroupOrLokasiFilter,
+  normalizeSearchText,
 } from './types/grounding';
 import { exportRecordsToExcel } from './utils/exportExcel';
 import { exportRecordsToPdf } from './utils/exportPdf';
@@ -43,11 +52,14 @@ type ActiveTab = 'rekap' | 'analitik' | 'laporan' | 'panduan';
 type StatusFilter = 'semua' | ConnectionStatus;
 type ComplianceFilter = 'semua' | 'memenuhi' | 'melebihi' | 'belum_diukur';
 type KendalaFilter = 'semua' | IssueCategory;
+type GroupFilter = string;
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string>('');
+  const [authErrorCode, setAuthErrorCode] = useState<string>('');
+  const [copiedDomain, setCopiedDomain] = useState<boolean>(false);
   const [signingIn, setSigningIn] = useState<boolean>(false);
 
   const [records, setRecords] = useState<GroundingRecord[]>([]);
@@ -58,12 +70,14 @@ export default function App() {
   const [isSheetOpen, setIsSheetOpen] = useState<boolean>(false);
   const [editingRecord, setEditingRecord] = useState<GroundingRecord | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  const [importingG4, setImportingG4] = useState<boolean>(false);
 
   // Filter & Sort states
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('semua');
   const [complianceFilter, setComplianceFilter] = useState<ComplianceFilter>('semua');
   const [kendalaFilter, setKendalaFilter] = useState<KendalaFilter>('semua');
+  const [groupFilter, setGroupFilter] = useState<GroupFilter>('semua');
   const [sortField, setSortField] = useState<SortField>('kodeJembatan');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
@@ -115,14 +129,43 @@ export default function App() {
 
   const handleSignIn = async () => {
     setAuthError('');
+    setAuthErrorCode('');
     setSigningIn(true);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
-      setAuthError(msg);
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      setAuthErrorCode(code);
+
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Domain "${window.location.hostname}" belum diizinkan di Firebase Authentication.`,
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Pop-up login diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba lagi.',
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Jendela login ditutup sebelum selesai. Silakan coba lagi.');
+      } else {
+        const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
+        setAuthError(msg);
+      }
     } finally {
       setSigningIn(false);
+    }
+  };
+
+  const handleCopyHostname = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.hostname);
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2500);
+    } catch {
+      // Clipboard API unavailable
     }
   };
 
@@ -132,9 +175,44 @@ export default function App() {
     setEditingRecord(null);
   };
 
+  const groupLokasiOptions = useMemo(() => {
+    const groupCounts = new Map<string, number>([
+      ['G1', 0],
+      ['G2', 0],
+      ['G3', 0],
+      ['G5', 0],
+    ]);
+    const otherLokasiSet = new Set<string>();
+    let noGroupCount = 0;
+
+    records.forEach((rec) => {
+      const grp = extractGroupCode(rec.lokasi);
+      if (grp) {
+        groupCounts.set(grp, (groupCounts.get(grp) ?? 0) + 1);
+      } else {
+        noGroupCount += 1;
+        const prefix = rec.lokasi.split('·')[0]?.trim();
+        if (prefix) {
+          otherLokasiSet.add(prefix);
+        }
+      }
+    });
+
+    const groups = Array.from(groupCounts.entries())
+      .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+      .map(([code, count]) => ({ code, count }));
+
+    const locations = Array.from(otherLokasiSet).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }),
+    );
+
+    return { groups, locations, noGroupCount };
+  }, [records]);
+
   // Filtered + Sorted records
   const filteredRecords = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const qRaw = searchQuery.trim().toLowerCase();
+    const qCompact = normalizeSearchText(searchQuery);
 
     const filtered = records.filter((rec) => {
       if (statusFilter !== 'semua' && rec.status !== statusFilter) {
@@ -147,6 +225,12 @@ export default function App() {
         }
       }
 
+      if (groupFilter !== 'semua') {
+        if (!matchesGroupOrLokasiFilter(rec.lokasi, groupFilter)) {
+          return false;
+        }
+      }
+
       if (complianceFilter !== 'semua') {
         const { compliance } = getRecordMetrics(rec);
         if (compliance !== complianceFilter) {
@@ -154,13 +238,14 @@ export default function App() {
         }
       }
 
-      if (q) {
-        const kendalaText = formatKendalaDisplay(rec).toLowerCase();
-        const match =
-          rec.kodeJembatan.toLowerCase().includes(q) ||
-          rec.lokasi.toLowerCase().includes(q) ||
-          rec.catatan.toLowerCase().includes(q) ||
-          kendalaText.includes(q);
+      if (qCompact) {
+        const kendalaText = formatKendalaDisplay(rec);
+        const fields = [rec.kodeJembatan, rec.lokasi, rec.catatan, kendalaText];
+        const match = fields.some(
+          (field) =>
+            field.toLowerCase().includes(qRaw) ||
+            normalizeSearchText(field).includes(qCompact),
+        );
         if (!match) return false;
       }
 
@@ -170,28 +255,33 @@ export default function App() {
     return [...filtered].sort((a, b) => {
       const dir = sortDirection === 'asc' ? 1 : -1;
       if (sortField === 'kodeJembatan') {
-        return a.kodeJembatan.localeCompare(b.kodeJembatan) * dir;
+        return compareInspectionRecords(a, b) * dir;
       }
       if (sortField === 'bentang') {
-        return (a.bentang - b.bentang) * dir;
+        const diff = a.bentang - b.bentang;
+        return diff !== 0 ? diff * dir : compareInspectionRecords(a, b);
       }
       if (sortField === 'jumlahRod') {
-        return (a.jumlahRod - b.jumlahRod) * dir;
+        const diff = a.jumlahRod - b.jumlahRod;
+        return diff !== 0 ? diff * dir : compareInspectionRecords(a, b);
       }
       if (sortField === 'status') {
-        return a.status.localeCompare(b.status) * dir;
+        const diff = a.status.localeCompare(b.status);
+        return diff !== 0 ? diff * dir : compareInspectionRecords(a, b);
       }
       if (sortField === 'tanggalUkur') {
-        return a.tanggalUkur.localeCompare(b.tanggalUkur) * dir;
+        const diff = a.tanggalUkur.localeCompare(b.tanggalUkur);
+        return diff !== 0 ? diff * dir : compareInspectionRecords(a, b);
       }
       if (sortField === 'maxOhm') {
         const maxA = getRecordMetrics(a).maxOhm ?? -1;
         const maxB = getRecordMetrics(b).maxOhm ?? -1;
-        return (maxA - maxB) * dir;
+        const diff = maxA - maxB;
+        return diff !== 0 ? diff * dir : compareInspectionRecords(a, b);
       }
-      return 0;
+      return compareInspectionRecords(a, b);
     });
-  }, [records, searchQuery, statusFilter, complianceFilter, kendalaFilter, sortField, sortDirection]);
+  }, [records, searchQuery, statusFilter, complianceFilter, kendalaFilter, groupFilter, sortField, sortDirection]);
 
   const summaryStats = useMemo(() => {
     const totalJembatan = records.length;
@@ -313,6 +403,48 @@ export default function App() {
     }
   };
 
+  const handleImportG4Pdf = async () => {
+    if (!user?.uid) return;
+    setImportingG4(true);
+    try {
+      const result = await importG4PdfRecords(user.uid, records);
+      if (result.inserted === 0) {
+        showToast('Seluruh 121 data jembatan PDF G4 sudah ada di Firestore.');
+      } else {
+        showToast(
+          `${result.inserted} jembatan dari PDF G4 berhasil diimpor ke Firestore${
+            result.skipped > 0 ? ` (${result.skipped} sudah ada)` : ''
+          }.`,
+        );
+      }
+    } catch (err) {
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setImportingG4(false);
+    }
+  };
+
+  const nonZeroRodCount = useMemo(
+    () => records.filter((r) => r.jumlahRod !== 0).length,
+    [records],
+  );
+
+  const handleResetAllRodZero = async () => {
+    if (nonZeroRodCount === 0) {
+      showToast('Seluruh data jumlah rod sudah bernilai 0.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await resetAllJumlahRodToZero(records);
+      showToast(`${updated} data jembatan berhasil diubah jumlah rod menjadi 0.`);
+    } catch (err) {
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const openNewSheet = () => {
     setEditingRecord(null);
     setIsSheetOpen(true);
@@ -328,13 +460,15 @@ export default function App() {
     setStatusFilter('semua');
     setComplianceFilter('semua');
     setKendalaFilter('semua');
+    setGroupFilter('semua');
   };
 
   const hasActiveFilter =
     searchQuery.trim() !== '' ||
     statusFilter !== 'semua' ||
     complianceFilter !== 'semua' ||
-    kendalaFilter !== 'semua';
+    kendalaFilter !== 'semua' ||
+    groupFilter !== 'semua';
 
   const exportScopeLabel = hasActiveFilter
     ? `Data Terfilter (${filteredRecords.length} dari ${records.length})`
@@ -475,9 +609,42 @@ export default function App() {
             {authError && (
               <div
                 role="alert"
-                className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800"
+                className="mt-4 space-y-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-left text-xs text-rose-900"
               >
-                {authError}
+                <div className="flex items-start gap-2 font-semibold">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                  <span>{authError}</span>
+                </div>
+
+                {authErrorCode === 'auth/unauthorized-domain' && (
+                  <div className="space-y-2 border-t border-rose-200/80 pt-2.5 text-slate-700">
+                    <p className="leading-relaxed">
+                      Tambahkan domain Vercel Anda ke daftar <strong>Authorized domains</strong> di Firebase Console:
+                    </p>
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-white px-3 py-2">
+                      <code className="truncate font-mono text-xs font-semibold text-slate-900">
+                        {typeof window !== 'undefined' ? window.location.hostname : ''}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyHostname()}
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 shrink-0"
+                      >
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                        {copiedDomain ? 'Tersalin' : 'Salin'}
+                      </button>
+                    </div>
+                    <a
+                      href="https://console.firebase.google.com/project/grounding-f8642/authentication/settings"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 font-semibold text-blue-700 hover:underline"
+                    >
+                      <span>Buka Authentication Settings (grounding-f8642)</span>
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 
@@ -518,8 +685,27 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Export Buttons (Desktop + Mobile quick access) */}
+              {/* Export & Import Buttons (Desktop + Mobile quick access) */}
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {nonZeroRodCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleResetAllRodZero()}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-600/30 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-50 sm:flex-none whitespace-nowrap"
+                  >
+                    Set Rod = 0 ({nonZeroRodCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={importingG4}
+                  onClick={() => void handleImportG4Pdf()}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-blue-700/20 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100 disabled:opacity-50 sm:flex-none whitespace-nowrap"
+                >
+                  <Upload className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                  {importingG4 ? 'Mengimpor...' : 'Impor PDF G4 (121)'}
+                </button>
                 <button
                   type="button"
                   onClick={handleExportExcel}
@@ -635,12 +821,42 @@ export default function App() {
                         type="search"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Cari kode jembatan, lokasi, atau kendala..."
+                        placeholder="Cari kode (J2 / J 2 / J2A), lokasi, atau kendala..."
                         className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:bg-white focus:outline-none"
                       />
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Filter lokasi atau group jembatan"
+                        value={groupFilter}
+                        onChange={(e) => setGroupFilter(e.target.value)}
+                        className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 focus:border-blue-700 focus:outline-none sm:flex-none"
+                      >
+                        <option value="semua">Semua Group &amp; Lokasi</option>
+                        <optgroup label="Filter Group">
+                          {groupLokasiOptions.groups.map(({ code, count }) => (
+                            <option key={code} value={code}>
+                              Group {code} ({count})
+                            </option>
+                          ))}
+                        </optgroup>
+                        {groupLokasiOptions.locations.length > 0 && (
+                          <optgroup label="Lokasi / Penyulang">
+                            {groupLokasiOptions.locations.map((loc) => (
+                              <option key={loc} value={`lok:${loc}`}>
+                                {loc}
+                              </option>
+                            ))}
+                            {groupLokasiOptions.noGroupCount > 0 && (
+                              <option value="tanpa_group">
+                                Tanpa Group ({groupLokasiOptions.noGroupCount})
+                              </option>
+                            )}
+                          </optgroup>
+                        )}
+                      </select>
+
                       <select
                         aria-label="Filter standar tahanan"
                         value={complianceFilter}
@@ -685,47 +901,80 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Interactive Status Segmented Chips */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStatusFilter('semua');
-                        setKendalaFilter('semua');
-                      }}
-                      className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                        statusFilter === 'semua'
-                          ? 'bg-blue-700 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
-                      }`}
-                    >
-                      Semua ({records.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStatusFilter(ConnectionStatus.CONNECTED);
-                        setKendalaFilter('semua');
-                      }}
-                      className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                        statusFilter === ConnectionStatus.CONNECTED
-                          ? 'bg-emerald-700 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
-                      }`}
-                    >
-                      Terkoneksi ({summaryStats.connected})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStatusFilter(ConnectionStatus.DISCONNECTED)}
-                      className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                        statusFilter === ConnectionStatus.DISCONNECTED
-                          ? 'bg-amber-600 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
-                      }`}
-                    >
-                      Tidak Terkoneksi ({summaryStats.disconnected})
-                    </button>
+                  {/* Interactive Status & Group Segmented Chips */}
+                  <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter('semua');
+                          setKendalaFilter('semua');
+                        }}
+                        className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          statusFilter === 'semua'
+                            ? 'bg-blue-700 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        Semua ({records.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter(ConnectionStatus.CONNECTED);
+                          setKendalaFilter('semua');
+                        }}
+                        className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          statusFilter === ConnectionStatus.CONNECTED
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        Terkoneksi ({summaryStats.connected})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStatusFilter(ConnectionStatus.DISCONNECTED)}
+                        className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          statusFilter === ConnectionStatus.DISCONNECTED
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        Tidak Terkoneksi ({summaryStats.disconnected})
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      <span className="mr-0.5 text-[11px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
+                        Group:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setGroupFilter('semua')}
+                        className={`min-h-[36px] rounded-xl px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          groupFilter === 'semua'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        Semua
+                      </button>
+                      {groupLokasiOptions.groups.map(({ code, count }) => (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => setGroupFilter(groupFilter === code ? 'semua' : code)}
+                          className={`min-h-[36px] rounded-xl px-3 font-mono text-xs font-semibold tabular-nums transition-colors whitespace-nowrap shrink-0 ${
+                            groupFilter === code
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70'
+                          }`}
+                        >
+                          {code} ({count})
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </section>
 
@@ -742,6 +991,7 @@ export default function App() {
                   onDelete={handleDeleteRecord}
                   onOpenNewForm={openNewSheet}
                   onSeedSamples={handleSeedSamples}
+                  onImportG4Pdf={handleImportG4Pdf}
                   onResetFilters={resetFilters}
                 />
               </div>
@@ -789,8 +1039,31 @@ export default function App() {
                     </button>
                   </div>
 
-                  {records.length === 0 && (
-                    <div className="mt-4 border-t border-slate-100 pt-4">
+                  <div className="mt-4 border-t border-slate-100 pt-4 space-y-2.5">
+                    {nonZeroRodCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleResetAllRodZero()}
+                        disabled={saving}
+                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-600/30 bg-amber-50 px-4 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                      >
+                        Ubah Semua Jumlah Rod ke 0 ({nonZeroRodCount} Jembatan)
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleImportG4Pdf()}
+                      disabled={importingG4}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-blue-700/20 bg-blue-50 px-4 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                    >
+                      <Upload className="h-4 w-4" aria-hidden="true" />
+                      {importingG4
+                        ? 'Mengimpor 121 Data PDF G4...'
+                        : 'Impor 121 Jembatan dari PDF G4 ke Firestore'}
+                    </button>
+
+                    {records.length === 0 && (
                       <button
                         type="button"
                         onClick={() => void handleSeedSamples()}
@@ -799,8 +1072,8 @@ export default function App() {
                       >
                         Muat 8 Data Contoh ke Firestore
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </section>
 
                 <StandardsGuideView />

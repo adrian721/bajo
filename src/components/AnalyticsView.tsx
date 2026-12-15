@@ -7,6 +7,7 @@ import {
   POINT_KEYS,
   POINT_LABELS,
   STANDAR_OHM,
+  compareInspectionRecords,
   evaluatePoint,
   formatKendalaDisplay,
   getRecordMetrics,
@@ -64,10 +65,12 @@ export function AnalyticsView({
     };
   });
 
-  const actionNeededRecords = records.filter((rec) => {
-    const { compliance } = getRecordMetrics(rec);
-    return rec.status === ConnectionStatus.DISCONNECTED || compliance === 'melebihi';
-  });
+  const actionNeededRecords = records
+    .filter((rec) => {
+      const { compliance } = getRecordMetrics(rec);
+      return rec.status === ConnectionStatus.DISCONNECTED || compliance === 'melebihi';
+    })
+    .sort(compareInspectionRecords);
 
   return (
     <div className="space-y-6">

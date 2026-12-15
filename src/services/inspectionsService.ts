@@ -20,6 +20,7 @@ import {
   IssueCategory,
   getTodayIsoDate,
 } from '../types/grounding';
+import { G4_PDF_RECORDS } from '../data/g4PdfData';
 import { OperationType, handleFirestoreError } from '../utils/firestoreErrors';
 
 const COLLECTION_NAME = 'inspections';
@@ -48,18 +49,24 @@ export function sanitizeInspectionInput(
   const kendala =
     status === ConnectionStatus.CONNECTED
       ? IssueCategory.NONE
-      : data.kendala || IssueCategory.MATERIAL;
+      : (data.kendala ?? IssueCategory.NONE);
 
   const kendalaLainnya =
     status === ConnectionStatus.DISCONNECTED && kendala === IssueCategory.LAINNYA
       ? data.kendalaLainnya.trim().slice(0, 200) || 'Kendala lainnya'
       : '';
 
+  const rawBentang = Number(data.bentang);
+  const safeBentang = Number.isFinite(rawBentang) ? clampNumber(rawBentang, 0, 5000) : 0;
+
+  const rawRod = Number(data.jumlahRod);
+  const safeRod = Number.isFinite(rawRod) ? Math.round(clampNumber(rawRod, 0, 200)) : 0;
+
   return {
     kodeJembatan: (data.kodeJembatan.trim().toUpperCase() || 'JK-20KV').slice(0, 40),
     lokasi: data.lokasi.trim().slice(0, 160),
-    bentang: Math.round(clampNumber(Number(data.bentang) || 1, 0.1, 5000) * 100) / 100,
-    jumlahRod: Math.round(clampNumber(Number(data.jumlahRod) || 1, 1, 200)),
+    bentang: Math.round(safeBentang * 100) / 100,
+    jumlahRod: safeRod,
     status,
     kendala,
     kendalaLainnya,
@@ -86,7 +93,7 @@ function mapSnapshotDoc(id: string, raw: Record<string, unknown>): GroundingReco
     kodeJembatan: String(raw.kodeJembatan ?? ''),
     lokasi: String(raw.lokasi ?? ''),
     bentang: Number(raw.bentang ?? 0),
-    jumlahRod: Number(raw.jumlahRod ?? 1),
+    jumlahRod: Number(raw.jumlahRod ?? 0),
     status:
       raw.status === ConnectionStatus.DISCONNECTED
         ? ConnectionStatus.DISCONNECTED
@@ -111,7 +118,7 @@ export function subscribeInspections(
   const q = query(
     collection(db, COLLECTION_NAME),
     where('ownerId', '==', uid),
-    limit(200),
+    limit(300),
   );
 
   return onSnapshot(
@@ -229,5 +236,70 @@ export async function seedSampleInspections(uid: string): Promise<void> {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, COLLECTION_NAME);
+  }
+}
+
+export async function importG4PdfRecords(
+  uid: string,
+  existingRecords: GroundingRecord[],
+): Promise<{ inserted: number; skipped: number }> {
+  const existingKeys = new Set(
+    existingRecords.map(
+      (r) => `${r.kodeJembatan.trim().toUpperCase()}|${r.lokasi.trim().toLowerCase()}`,
+    ),
+  );
+
+  const toInsert = G4_PDF_RECORDS.filter((row) => {
+    const key = `${row.kodeJembatan.trim().toUpperCase()}|${row.lokasi.trim().toLowerCase()}`;
+    return !existingKeys.has(key);
+  });
+
+  if (toInsert.length === 0) {
+    return { inserted: 0, skipped: G4_PDF_RECORDS.length };
+  }
+
+  const batch = writeBatch(db);
+  const stamp = Date.now();
+  toInsert.forEach((row, idx) => {
+    const id = `g4_${stamp}_${idx}`;
+    const clean = sanitizeInspectionInput(row);
+    batch.set(doc(db, COLLECTION_NAME, id), {
+      ...clean,
+      ownerId: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  try {
+    await batch.commit();
+    return {
+      inserted: toInsert.length,
+      skipped: G4_PDF_RECORDS.length - toInsert.length,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, COLLECTION_NAME);
+  }
+}
+
+export async function resetAllJumlahRodToZero(
+  records: GroundingRecord[],
+): Promise<number> {
+  const targets = records.filter((r) => r.jumlahRod !== 0);
+  if (targets.length === 0) return 0;
+
+  const batch = writeBatch(db);
+  targets.forEach((rec) => {
+    batch.update(doc(db, COLLECTION_NAME, rec.id), {
+      jumlahRod: 0,
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  try {
+    await batch.commit();
+    return targets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, COLLECTION_NAME);
   }
 }

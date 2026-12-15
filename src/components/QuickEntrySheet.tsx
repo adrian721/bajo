@@ -32,7 +32,7 @@ function createEmptyForm(): GroundingFormValues {
     kodeJembatan: '',
     lokasi: '',
     bentang: '',
-    jumlahRod: '4',
+    jumlahRod: '0',
     status: ConnectionStatus.CONNECTED,
     kendala: IssueCategory.NONE,
     kendalaLainnya: '',
@@ -138,20 +138,17 @@ export function QuickEntrySheet({
       return;
     }
 
-    const bentangNum = Number(form.bentang.replace(',', '.'));
-    if (!Number.isFinite(bentangNum) || bentangNum <= 0) {
-      setErrorMsg('Panjang bentang harus lebih dari 0 meter.');
+    const rawBentang = form.bentang.trim().replace(',', '.');
+    const bentangNum = rawBentang === '' ? 0 : Number(rawBentang);
+    if (!Number.isFinite(bentangNum) || bentangNum < 0) {
+      setErrorMsg('Panjang bentang harus berupa angka ≥ 0.');
       return;
     }
 
-    const rodNum = Number(form.jumlahRod);
-    if (!Number.isInteger(rodNum) || rodNum < 1) {
-      setErrorMsg('Jumlah rod minimal 1 batang.');
-      return;
-    }
-
-    if (form.status === ConnectionStatus.DISCONNECTED && !form.kendala) {
-      setErrorMsg('Pilih kendala untuk status Tidak Terkoneksi.');
+    const rawRod = form.jumlahRod.trim();
+    const rodNum = rawRod === '' ? 0 : Number(rawRod);
+    if (!Number.isInteger(rodNum) || rodNum < 0) {
+      setErrorMsg('Jumlah rod harus bilangan bulat ≥ 0.');
       return;
     }
 
@@ -397,7 +394,7 @@ export function QuickEntrySheet({
                 <input
                   id="sheet-rod"
                   type="number"
-                  min={1}
+                  min={0}
                   max={200}
                   required
                   value={form.jumlahRod}

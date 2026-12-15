@@ -134,13 +134,123 @@ export function getTodayIsoDate(): string {
   return `${year}-${month}-${day}`;
 }
 
+export function normalizeSearchText(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, '');
+}
+
+export function extractGroupCode(lokasi: string): string | null {
+  const match = lokasi.match(/(?:^|[\s·,(\/-])(?:group\s*)?(G\s*\d+)(?=$|[\s·,)\/-])/i);
+  if (!match) return null;
+  return match[1].toUpperCase().replace(/\s+/g, '');
+}
+
+export function matchesGroupOrLokasiFilter(lokasi: string, filterValue: string): boolean {
+  if (!filterValue || filterValue === 'semua') return true;
+  if (filterValue === 'tanpa_group') {
+    return extractGroupCode(lokasi) === null;
+  }
+  if (/^G\d+$/i.test(filterValue)) {
+    return extractGroupCode(lokasi) === filterValue.toUpperCase();
+  }
+  if (filterValue.startsWith('lok:')) {
+    const target = normalizeSearchText(filterValue.slice(4));
+    return target.length > 0 && normalizeSearchText(lokasi).includes(target);
+  }
+  return normalizeSearchText(lokasi).includes(normalizeSearchText(filterValue));
+}
+
+interface ParsedBridgeCode {
+  prefix: string;
+  hasNumber: boolean;
+  num: number;
+  suffixRank: number;
+  suffix: string;
+  compact: string;
+}
+
+function parseBridgeCode(raw: string): ParsedBridgeCode {
+  const compact = raw.trim().toUpperCase().replace(/\s+/g, '');
+  const match = compact.match(/^([A-Z-]*?)(\d+)(.*)$/);
+  if (!match) {
+    return {
+      prefix: compact,
+      hasNumber: false,
+      num: Number.MAX_SAFE_INTEGER,
+      suffixRank: 0,
+      suffix: '',
+      compact,
+    };
+  }
+
+  const [, prefix, numStr, suffix] = match;
+  let suffixRank = 0;
+  if (suffix.length > 0) {
+    suffixRank = /^[A-Z0-9]/.test(suffix) ? 1 : 2;
+  }
+
+  return {
+    prefix,
+    hasNumber: true,
+    num: Number(numStr),
+    suffixRank,
+    suffix,
+    compact,
+  };
+}
+
+export function compareKodeJembatan(a: string, b: string): number {
+  const pa = parseBridgeCode(a);
+  const pb = parseBridgeCode(b);
+
+  if (pa.hasNumber !== pb.hasNumber) {
+    return pa.hasNumber ? -1 : 1;
+  }
+
+  if (pa.prefix !== pb.prefix) {
+    return pa.prefix.localeCompare(pb.prefix, undefined, { sensitivity: 'base' });
+  }
+
+  if (pa.num !== pb.num) {
+    return pa.num - pb.num;
+  }
+
+  if (pa.suffixRank !== pb.suffixRank) {
+    return pa.suffixRank - pb.suffixRank;
+  }
+
+  if (pa.suffix !== pb.suffix) {
+    return pa.suffix.localeCompare(pb.suffix, undefined, { numeric: true, sensitivity: 'base' });
+  }
+
+  return 0;
+}
+
+export function compareInspectionRecords(
+  a: Pick<GroundingRecord, 'kodeJembatan' | 'lokasi'>,
+  b: Pick<GroundingRecord, 'kodeJembatan' | 'lokasi'>,
+): number {
+  const byCode = compareKodeJembatan(a.kodeJembatan, b.kodeJembatan);
+  if (byCode !== 0) return byCode;
+
+  const byLokasi = a.lokasi.localeCompare(b.lokasi, undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  if (byLokasi !== 0) return byLokasi;
+
+  return a.kodeJembatan.localeCompare(b.kodeJembatan, undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}
+
 export const INITIAL_SAMPLE_RECORDS: GroundingRecord[] = [
   {
     id: 'rec-jk-001',
     kodeJembatan: 'JK-20KV-001',
     lokasi: 'Penyulang Merak · KM 12+400',
     bentang: 28,
-    jumlahRod: 4,
+    jumlahRod: 0,
     status: ConnectionStatus.CONNECTED,
     kendala: IssueCategory.NONE,
     kendalaLainnya: '',
@@ -157,7 +267,7 @@ export const INITIAL_SAMPLE_RECORDS: GroundingRecord[] = [
     kodeJembatan: 'JK-20KV-002',
     lokasi: 'Penyulang Garuda · Kali Baru',
     bentang: 36,
-    jumlahRod: 6,
+    jumlahRod: 0,
     status: ConnectionStatus.CONNECTED,
     kendala: IssueCategory.NONE,
     kendalaLainnya: '',
@@ -174,7 +284,7 @@ export const INITIAL_SAMPLE_RECORDS: GroundingRecord[] = [
     kodeJembatan: 'JK-20KV-003',
     lokasi: 'Penyulang Elang · Simpang Tiga Barat',
     bentang: 24,
-    jumlahRod: 4,
+    jumlahRod: 0,
     status: ConnectionStatus.DISCONNECTED,
     kendala: IssueCategory.MATERIAL,
     kendalaLainnya: '',
@@ -191,7 +301,7 @@ export const INITIAL_SAMPLE_RECORDS: GroundingRecord[] = [
     kodeJembatan: 'JK-20KV-004',
     lokasi: 'Penyulang Cendrawasih · Jembatan Timur',
     bentang: 42,
-    jumlahRod: 8,
+    jumlahRod: 0,
     status: ConnectionStatus.DISCONNECTED,
     kendala: IssueCategory.KUPINGAN,
     kendalaLainnya: '',
@@ -208,7 +318,7 @@ export const INITIAL_SAMPLE_RECORDS: GroundingRecord[] = [
     kodeJembatan: 'JK-20KV-005',
     lokasi: 'Penyulang Rajawali · Kanal Utama',
     bentang: 30,
-    jumlahRod: 4,
+    jumlahRod: 0,
     status: ConnectionStatus.DISCONNECTED,
     kendala: IssueCategory.PIPA_BELUM_READY,
     kendalaLainnya: '',
@@ -225,7 +335,7 @@ export const INITIAL_SAMPLE_RECORDS: GroundingRecord[] = [
     kodeJembatan: 'JK-20KV-006',
     lokasi: 'Penyulang Merak · KM 18+100',
     bentang: 20,
-    jumlahRod: 4,
+    jumlahRod: 0,
     status: ConnectionStatus.CONNECTED,
     kendala: IssueCategory.NONE,
     kendalaLainnya: '',
@@ -242,7 +352,7 @@ export const INITIAL_SAMPLE_RECORDS: GroundingRecord[] = [
     kodeJembatan: 'JK-20KV-007',
     lokasi: 'Penyulang Garuda · Sungai Selatan',
     bentang: 32,
-    jumlahRod: 6,
+    jumlahRod: 0,
     status: ConnectionStatus.DISCONNECTED,
     kendala: IssueCategory.LAINNYA,
     kendalaLainnya: 'Akses galian terhambat utilitas PDAM',
@@ -259,7 +369,7 @@ export const INITIAL_SAMPLE_RECORDS: GroundingRecord[] = [
     kodeJembatan: 'JK-20KV-008',
     lokasi: 'Penyulang Kutilang · Bypass Utara',
     bentang: 26,
-    jumlahRod: 4,
+    jumlahRod: 0,
     status: ConnectionStatus.CONNECTED,
     kendala: IssueCategory.NONE,
     kendalaLainnya: '',
