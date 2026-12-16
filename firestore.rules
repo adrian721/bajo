@@ -201,6 +201,41 @@ service cloud.firestore {
       ]);
     }
 
+    function isValidLoginLog(data) {
+      return data.keys().hasAll([
+          'userId',
+          'nama',
+          'role',
+          'aksi',
+          'perangkat',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'nama',
+          'role',
+          'aksi',
+          'perangkat',
+          'createdAt'
+        ])
+        && data.userId is string
+        && data.userId.size() >= 1
+        && data.userId.size() <= 128
+        && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.nama is string
+        && data.nama.size() >= 1
+        && data.nama.size() <= 80
+        && data.role is string
+        && data.role.size() <= 20
+        && data.role in ['admin', 'pekerja', 'user']
+        && data.aksi is string
+        && data.aksi.size() <= 30
+        && data.aksi in ['login', 'ganti_akun', 'gagal_password', 'keluar']
+        && data.perangkat is string
+        && data.perangkat.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
     match /inspections/{inspectionId} {
       allow get: if isValidId(inspectionId);
 
@@ -246,6 +281,22 @@ service cloud.firestore {
         && isAppUserUpdate();
 
       allow delete: if isValidId(userId)
+        && existing().nama is string;
+    }
+
+    match /loginLogs/{logId} {
+      allow get: if isValidId(logId);
+
+      allow list: if request.query.limit != null
+        && request.query.limit <= 200;
+
+      allow create: if isValidId(logId)
+        && isValidLoginLog(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isValidId(logId)
         && existing().nama is string;
     }
   }

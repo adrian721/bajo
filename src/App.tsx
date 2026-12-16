@@ -31,6 +31,11 @@ import {
   updateWorkerInspection,
 } from './services/inspectionsService';
 import {
+  clearLoginLogs,
+  recordLoginEvent,
+  subscribeLoginLogs,
+} from './services/loginLogsService';
+import {
   createAppUser,
   deleteAppUser,
   seedDefaultUsersWithPasswords,
@@ -57,6 +62,8 @@ import {
 import {
   AppUserProfile,
   DEFAULT_PRESET_USERS,
+  LoginLogAction,
+  LoginLogEntry,
   ROLE_META,
   UserRole,
 } from './types/user';
@@ -109,6 +116,8 @@ export default function App() {
 
   const [users, setUsers] = useState<AppUserProfile[]>([]);
   const [loadingUsers, setLoadingUsers] = useState<boolean>(true);
+  const [loginLogs, setLoginLogs] = useState<LoginLogEntry[]>([]);
+  const [loadingLoginLogs, setLoadingLoginLogs] = useState<boolean>(false);
   const [savingUser, setSavingUser] = useState<boolean>(false);
   const [verifiedUserId, setVerifiedUserId] = useState<string | null>(null);
   const [lastUserId, setLastUserId] = useState<string>(() => getStoredLastUserId());
@@ -217,7 +226,30 @@ export default function App() {
     }
   }, [canViewAnalytics, canViewLaporan, canViewUserDashboard, activeTab]);
 
-  const handleAuthenticatedUser = (nextUser: AppUserProfile) => {
+  useEffect(() => {
+    if (!isAdmin || needsLoginLock) {
+      setLoginLogs([]);
+      setLoadingLoginLogs(false);
+      return;
+    }
+    setLoadingLoginLogs(true);
+    const unsubscribe = subscribeLoginLogs(
+      (items) => {
+        setLoginLogs(items);
+        setLoadingLoginLogs(false);
+      },
+      (err) => {
+        setLoadingLoginLogs(false);
+        setFirestoreError(err);
+      },
+    );
+    return unsubscribe;
+  }, [isAdmin, needsLoginLock]);
+
+  const handleAuthenticatedUser = (
+    nextUser: AppUserProfile,
+    aksi: LoginLogAction = 'login',
+  ) => {
     setVerifiedUserId(nextUser.id);
     setLastUserId(nextUser.id);
     try {
@@ -225,13 +257,49 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
+    void recordLoginEvent({
+      userId: nextUser.id,
+      nama: nextUser.nama,
+      role: nextUser.role,
+      aksi,
+    });
     setSwitchTargetUser(null);
     setIsSheetOpen(false);
     setEditingRecord(null);
     showToast(`Masuk sebagai ${nextUser.nama} (${ROLE_META[nextUser.role].label}).`);
   };
 
+  const handleLogFailedAttempt = (failedUser: AppUserProfile) => {
+    void recordLoginEvent({
+      userId: failedUser.id,
+      nama: failedUser.nama,
+      role: failedUser.role,
+      aksi: 'gagal_password',
+    });
+  };
+
+  const handleClearLoginLogs = async () => {
+    if (!isAdmin || loginLogs.length === 0) return;
+    setSavingUser(true);
+    try {
+      await clearLoginLogs(loginLogs.map((l) => l.id));
+      showToast('Riwayat log login dibersihkan.');
+    } catch (err) {
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setSavingUser(false);
+    }
+  };
+
   const handleLockSession = () => {
+    if (activeUser && !activeUser.id.startsWith('preset-')) {
+      void recordLoginEvent({
+        userId: activeUser.id,
+        nama: activeUser.nama,
+        role: activeUser.role,
+        aksi: 'keluar',
+      });
+    }
     setVerifiedUserId(null);
     setSwitchTargetUser(null);
     setIsSheetOpen(false);
@@ -704,7 +772,8 @@ export default function App() {
         isOnline={isOnline}
         onVerifyPassword={verifyStoredUserPassword}
         onSetInitialPassword={handleSetInitialPassword}
-        onAuthenticated={handleAuthenticatedUser}
+        onLogFailedAttempt={handleLogFailedAttempt}
+        onAuthenticated={(user) => handleAuthenticatedUser(user, 'login')}
       />
     );
   }
@@ -1314,6 +1383,8 @@ export default function App() {
               <UserDashboardView
                 users={users}
                 loadingUsers={loadingUsers}
+                loginLogs={loginLogs}
+                loadingLoginLogs={loadingLoginLogs}
                 activeUser={activeUser}
                 activeRole={activeRole}
                 savingUser={savingUser}
@@ -1323,6 +1394,7 @@ export default function App() {
                 onUpdateUser={handleUpdateUser}
                 onDeleteUser={handleDeleteUser}
                 onSeedDefaultUsers={handleSeedDefaultUsers}
+                onClearLoginLogs={handleClearLoginLogs}
               />
             )}
 
@@ -1340,7 +1412,8 @@ export default function App() {
           isOnline={isOnline}
           onVerifyPassword={verifyStoredUserPassword}
           onSetInitialPassword={handleSetInitialPassword}
-          onAuthenticated={handleAuthenticatedUser}
+          onLogFailedAttempt={handleLogFailedAttempt}
+          onAuthenticated={(user) => handleAuthenticatedUser(user, 'ganti_akun')}
           onClose={() => setSwitchTargetUser(null)}
         />
       )}

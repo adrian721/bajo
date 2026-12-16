@@ -16,6 +16,19 @@ export interface AppUserProfile {
   hasPendingWrites?: boolean;
 }
 
+export type LoginLogAction = 'login' | 'ganti_akun' | 'gagal_password' | 'keluar';
+
+export interface LoginLogEntry {
+  id: string;
+  userId: string;
+  nama: string;
+  role: UserRole;
+  aksi: LoginLogAction;
+  perangkat: string;
+  createdAt: string;
+  hasPendingWrites?: boolean;
+}
+
 export interface RoleCapabilityMeta {
   role: UserRole;
   label: string;

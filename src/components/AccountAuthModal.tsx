@@ -20,6 +20,7 @@ interface AccountAuthModalProps {
   onVerifyPassword: (userId: string, plainPassword: string) => Promise<boolean>;
   onSetInitialPassword: (userId: string, newPassword: string) => Promise<void>;
   onAuthenticated: (user: AppUserProfile) => void;
+  onLogFailedAttempt?: (user: AppUserProfile) => void;
   onClose?: () => void;
 }
 
@@ -43,6 +44,7 @@ export function AccountAuthModal({
   onVerifyPassword,
   onSetInitialPassword,
   onAuthenticated,
+  onLogFailedAttempt,
   onClose,
 }: AccountAuthModalProps) {
   const activeUsers = users.filter((u) => u.aktif);
@@ -109,6 +111,7 @@ export function AccountAuthModal({
     try {
       const ok = await onVerifyPassword(selectedUser.id, password);
       if (!ok) {
+        onLogFailedAttempt?.(selectedUser);
         setErrorMsg('Password salah. Periksa kembali password Anda.');
         return;
       }

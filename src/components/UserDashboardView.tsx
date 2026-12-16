@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Clock,
   Edit3,
   Eye,
   EyeOff,
@@ -21,6 +22,8 @@ import {
 import {
   AppUserProfile,
   DEFAULT_PRESET_USERS,
+  LoginLogAction,
+  LoginLogEntry,
   ROLE_META,
   ROLE_ORDER,
   UserRole,
@@ -29,6 +32,8 @@ import {
 interface UserDashboardViewProps {
   users: AppUserProfile[];
   loadingUsers: boolean;
+  loginLogs: LoginLogEntry[];
+  loadingLoginLogs: boolean;
   activeUser: AppUserProfile;
   activeRole: UserRole;
   savingUser: boolean;
@@ -60,6 +65,7 @@ interface UserDashboardViewProps {
       password: string;
     }>,
   ) => Promise<void>;
+  onClearLoginLogs: () => Promise<void>;
 }
 
 interface AddUserFormState {
@@ -130,6 +136,8 @@ function getRoleTone(role: UserRole) {
 export function UserDashboardView({
   users,
   loadingUsers,
+  loginLogs,
+  loadingLoginLogs,
   activeUser,
   activeRole,
   savingUser,
@@ -139,12 +147,15 @@ export function UserDashboardView({
   onUpdateUser,
   onDeleteUser,
   onSeedDefaultUsers,
+  onClearLoginLogs,
 }: UserDashboardViewProps) {
   const isAdmin = activeRole === UserRole.ADMIN;
   const activeMeta = ROLE_META[activeRole];
 
   const [roleFilter, setRoleFilter] = useState<'semua' | UserRole>('semua');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [logFilter, setLogFilter] = useState<'semua' | LoginLogAction>('semua');
+  const [confirmClearLogs, setConfirmClearLogs] = useState<boolean>(false);
 
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
   const [addForm, setAddForm] = useState<AddUserFormState>(EMPTY_ADD_FORM);
@@ -163,6 +174,11 @@ export function UserDashboardView({
     [UserRole.USER]: '',
   });
   const [showStarterPass, setShowStarterPass] = useState<boolean>(false);
+
+  const filteredLogs = useMemo(() => {
+    if (logFilter === 'semua') return loginLogs;
+    return loginLogs.filter((item) => item.aksi === logFilter);
+  }, [loginLogs, logFilter]);
 
   const roleCounts = useMemo(() => {
     return {
@@ -924,6 +940,155 @@ export function UserDashboardView({
           )}
         </div>
       </section>
+
+      {/* Admin Only: Riwayat Login (Log Login) */}
+      {isAdmin && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                <Clock className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                Riwayat Login (Log Aktivitas Akun)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Catatan aktivitas masuk, pindah akun, keluar, dan percobaan password salah (khusus Admin).
+              </p>
+            </div>
+
+            {loginLogs.length > 0 && (
+              <div className="shrink-0">
+                {confirmClearLogs ? (
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={savingUser}
+                      onClick={async () => {
+                        await onClearLoginLogs();
+                        setConfirmClearLogs(false);
+                      }}
+                      className="min-h-[38px] rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700"
+                    >
+                      Ya, Bersihkan ({loginLogs.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearLogs(false)}
+                      className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearLogs(true)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                    Bersihkan Log
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1">
+            {(
+              [
+                { id: 'semua', label: `Semua (${loginLogs.length})` },
+                { id: 'login', label: 'Masuk Akun' },
+                { id: 'ganti_akun', label: 'Ganti Akun' },
+                { id: 'gagal_password', label: 'Password Salah' },
+                { id: 'keluar', label: 'Keluar' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setLogFilter(item.id)}
+                className={`min-h-[36px] rounded-xl px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  logFilter === item.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-3">
+            {loadingLoginLogs ? (
+              <div className="space-y-2">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="h-12 animate-pulse rounded-xl bg-slate-100" />
+                ))}
+              </div>
+            ) : filteredLogs.length === 0 ? (
+              <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-4 py-6 text-center text-xs text-slate-500">
+                Belum ada catatan log login pada kategori ini.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {filteredLogs.map((log) => {
+                  const roleTone = getRoleTone(log.role);
+                  const formattedTime = new Date(log.createdAt).toLocaleString('id-ID', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  });
+
+                  let aksiLabel = 'Masuk Akun';
+                  let aksiClass = 'text-emerald-700 bg-emerald-50 border-emerald-200';
+                  if (log.aksi === 'ganti_akun') {
+                    aksiLabel = 'Ganti Akun';
+                    aksiClass = 'text-blue-700 bg-blue-50 border-blue-200';
+                  } else if (log.aksi === 'gagal_password') {
+                    aksiLabel = 'Password Salah';
+                    aksiClass = 'text-rose-700 bg-rose-50 border-rose-200';
+                  } else if (log.aksi === 'keluar') {
+                    aksiLabel = 'Keluar';
+                    aksiClass = 'text-slate-700 bg-slate-100 border-slate-200';
+                  }
+
+                  return (
+                    <div
+                      key={log.id}
+                      className="flex flex-col gap-1.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span
+                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${aksiClass}`}
+                        >
+                          {aksiLabel}
+                        </span>
+                        <span className="truncate text-sm font-bold text-slate-900">
+                          {log.nama}
+                        </span>
+                        <span className={`text-xs font-semibold ${roleTone.text}`}>
+                          · {ROLE_META[log.role].label}
+                        </span>
+                        {log.hasPendingWrites && (
+                          <span className="text-[11px] font-semibold text-amber-700">
+                            · Menunggu sinkron
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums text-slate-500 shrink-0">
+                        <span>{log.perangkat}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formattedTime}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

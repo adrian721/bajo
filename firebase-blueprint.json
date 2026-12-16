@@ -165,6 +165,56 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "LoginLog": {
+      "title": "LoginLog",
+      "description": "Catatan riwayat aktivitas masuk, ganti akun, keluar, dan percobaan password gagal untuk pemantauan Admin.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID pengguna terkait."
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Nama pengguna saat aktivitas terjadi."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "pekerja", "user"],
+          "maxLength": 20,
+          "description": "Role pengguna saat aktivitas terjadi."
+        },
+        "aksi": {
+          "type": "string",
+          "enum": ["login", "ganti_akun", "gagal_password", "keluar"],
+          "maxLength": 30,
+          "description": "Jenis aktivitas autentikasi akun."
+        },
+        "perangkat": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Ringkasan jenis perangkat atau mode browser/PWA."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat log dicatat."
+        }
+      },
+      "required": [
+        "userId",
+        "nama",
+        "role",
+        "aksi",
+        "perangkat",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -179,6 +229,12 @@
         "$ref": "#/entities/AppUser"
       },
       "description": "Koleksi daftar pengguna, peran akses (admin, pekerja, pengawas), dan kredensial hash per pengguna."
+    },
+    "/loginLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/LoginLog"
+      },
+      "description": "Koleksi riwayat log login dan aktivitas akun pengguna."
     }
   }
 }
