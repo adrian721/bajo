@@ -5,6 +5,7 @@ import {
   GroundingRecord,
   STANDAR_OHM,
   evaluatePoint,
+  evaluateRodRule,
   formatKendalaDisplay,
   getRecordMetrics,
   getTodayIsoDate,
@@ -55,11 +56,12 @@ export function exportRecordsToPdf(records: GroundingRecord[], scopeLabel = 'Sem
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  const summaryText = `Total Jembatan: ${records.length}   |   Total Bentang: ${totalBentang} m   |   Total Rod: ${totalRod}   |   Terkoneksi (Finish): ${connected}   |   Tidak Terkoneksi: ${disconnected}   |   Memenuhi (<=5 Ohm): ${compliant}   |   Melebihi (>5 Ohm): ${nonCompliant}`;
+  const summaryText = `Total Jembatan: ${records.length}   |   Total Bentang: ${totalBentang} cm   |   Total Rod: ${totalRod}   |   Terkoneksi (Finish): ${connected}   |   Tidak Terkoneksi: ${disconnected}   |   Memenuhi (<=5 Ohm): ${compliant}   |   Melebihi (>5 Ohm): ${nonCompliant}`;
   doc.text(summaryText, marginX + 4, 30.8);
 
   const tableBody = records.map((rec, idx) => {
     const metrics = getRecordMetrics(rec);
+    const rodRule = evaluateRodRule(rec);
     const evalText =
       metrics.compliance === 'memenuhi'
         ? 'Memenuhi'
@@ -67,12 +69,17 @@ export function exportRecordsToPdf(records: GroundingRecord[], scopeLabel = 'Sem
           ? 'Melebihi (>5)'
           : 'Belum Diukur';
 
+    const rodCellText =
+      rodRule.applicable && !rodRule.isCompliant
+        ? `${rec.jumlahRod} (Wajib ${rodRule.requiredRod})`
+        : String(rec.jumlahRod);
+
     return [
       String(idx + 1),
       rec.kodeJembatan,
       rec.lokasi || '-',
       String(rec.bentang),
-      String(rec.jumlahRod),
+      rodCellText,
       rec.status === ConnectionStatus.CONNECTED ? 'Terkoneksi (Finish)' : 'Tidak Terkoneksi',
       formatKendalaDisplay(rec),
       formatPointCell(rec.f1a),
@@ -91,7 +98,7 @@ export function exportRecordsToPdf(records: GroundingRecord[], scopeLabel = 'Sem
         'No',
         'Kode Jembatan',
         'Lokasi / Penyulang',
-        'Bentang (m)',
+        'Bentang (cm)',
         'Rod',
         'Status Koneksi',
         'Kendala',
@@ -123,9 +130,9 @@ export function exportRecordsToPdf(records: GroundingRecord[], scopeLabel = 'Sem
     columnStyles: {
       0: { halign: 'center', cellWidth: 9 },
       1: { fontStyle: 'bold', cellWidth: 26 },
-      2: { cellWidth: 42 },
+      2: { cellWidth: 35 },
       3: { halign: 'right', cellWidth: 18 },
-      4: { halign: 'right', cellWidth: 11 },
+      4: { halign: 'right', cellWidth: 18 },
       5: { cellWidth: 30 },
       6: { cellWidth: 34 },
       7: { halign: 'right', cellWidth: 17 },
@@ -155,6 +162,16 @@ export function exportRecordsToPdf(records: GroundingRecord[], scopeLabel = 'Sem
           data.cell.styles.textColor = [21, 128, 61];
           data.cell.styles.fontStyle = 'bold';
         } else if (state === 'melebihi') {
+          data.cell.styles.fillColor = [254, 242, 242];
+          data.cell.styles.textColor = [185, 28, 28];
+          data.cell.styles.fontStyle = 'bold';
+        }
+      }
+
+      // Rod column (index 4): highlight if not compliant with 4m/2m rule
+      if (data.column.index === 4) {
+        const rodRule = evaluateRodRule(record);
+        if (rodRule.applicable && !rodRule.isCompliant) {
           data.cell.styles.fillColor = [254, 242, 242];
           data.cell.styles.textColor = [185, 28, 28];
           data.cell.styles.fontStyle = 'bold';

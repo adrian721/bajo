@@ -5,6 +5,7 @@ import {
   IssueCategory,
   KENDALA_OPTIONS,
   STANDAR_OHM,
+  evaluateRodRule,
   formatKendalaDisplay,
   getRecordMetrics,
   getTodayIsoDate,
@@ -19,13 +20,20 @@ function complianceLabel(state: 'memenuhi' | 'melebihi' | 'belum_diukur'): strin
 export function exportRecordsToExcel(records: GroundingRecord[], scopeLabel = 'Semua Data'): void {
   const rows = records.map((rec, index) => {
     const metrics = getRecordMetrics(rec);
+    const rodRule = evaluateRodRule(rec);
+    const rodRuleText = !rodRule.applicable
+      ? rodRule.ruleLabel
+      : rodRule.isCompliant
+        ? `Sesuai (${rodRule.requiredRod} Rod)`
+        : `Tidak Sesuai (Wajib ${rodRule.requiredRod} Rod)`;
     return {
       No: index + 1,
       'Kode Jembatan': rec.kodeJembatan,
       'Lokasi / Penyulang': rec.lokasi || '-',
       'Tanggal Ukur': rec.tanggalUkur || '-',
-      'Bentang (m)': rec.bentang,
+      'Bentang (cm)': rec.bentang,
       'Jumlah Rod': rec.jumlahRod,
+      'Aturan Rod': rodRuleText,
       'Status Koneksi':
         rec.status === ConnectionStatus.CONNECTED
           ? 'Terkoneksi (Finish)'
@@ -50,6 +58,7 @@ export function exportRecordsToExcel(records: GroundingRecord[], scopeLabel = 'S
     { wch: 13 },
     { wch: 12 },
     { wch: 12 },
+    { wch: 24 },
     { wch: 20 },
     { wch: 24 },
     { wch: 11 },
@@ -85,7 +94,7 @@ export function exportRecordsToExcel(records: GroundingRecord[], scopeLabel = 'S
     { Keterangan: 'Standar Tahanan Pentanahan', Nilai: `<= ${STANDAR_OHM.toFixed(2)} Ohm` },
     { Keterangan: '', Nilai: '' },
     { Keterangan: 'Total Jembatan Kabel', Nilai: records.length },
-    { Keterangan: 'Total Panjang Bentang (m)', Nilai: totalBentang },
+    { Keterangan: 'Total Panjang Bentang (cm)', Nilai: totalBentang },
     { Keterangan: 'Total Jumlah Rod', Nilai: totalRod },
     { Keterangan: 'Terkoneksi (Finish)', Nilai: connectedCount },
     { Keterangan: 'Tidak Terkoneksi', Nilai: disconnectedCount },

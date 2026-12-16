@@ -19,10 +19,6 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
-    }
-
     function isValidOhmOrNull(val) {
       return val == null || ((val is int || val is float) && val >= 0 && val <= 9999);
     }
@@ -67,7 +63,7 @@ service cloud.firestore {
         && data.ownerId is string
         && data.ownerId.size() >= 1
         && data.ownerId.size() <= 128
-        && data.ownerId == request.auth.uid
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.kodeJembatan is string
         && data.kodeJembatan.size() >= 1
         && data.kodeJembatan.size() <= 40
@@ -117,6 +113,16 @@ service cloud.firestore {
       ]);
     }
 
+    function isWorkerFieldUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'jumlahRod',
+        'status',
+        'kendala',
+        'kendalaLainnya',
+        'updatedAt'
+      ]);
+    }
+
     function isBulkRodResetUpdate() {
       return incoming().diff(existing()).affectedKeys().hasOnly([
         'jumlahRod',
@@ -143,32 +149,104 @@ service cloud.firestore {
       ]);
     }
 
+    function isValidAppUser(data) {
+      return data.keys().hasAll([
+          'nama',
+          'jabatan',
+          'role',
+          'aktif',
+          'passwordHash',
+          'passwordSalt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'nama',
+          'jabatan',
+          'role',
+          'aktif',
+          'passwordHash',
+          'passwordSalt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.nama is string
+        && data.nama.size() >= 1
+        && data.nama.size() <= 80
+        && data.jabatan is string
+        && data.jabatan.size() <= 80
+        && data.role is string
+        && data.role.size() <= 20
+        && data.role in ['admin', 'pekerja', 'user']
+        && data.aktif is bool
+        && data.passwordHash is string
+        && data.passwordHash.size() <= 128
+        && data.passwordHash.matches('^([a-f0-9]{64})?$')
+        && data.passwordSalt is string
+        && data.passwordSalt.size() <= 64
+        && data.passwordSalt.matches('^([a-f0-9]{32})?$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isAppUserUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'nama',
+        'jabatan',
+        'role',
+        'aktif',
+        'passwordHash',
+        'passwordSalt',
+        'updatedAt'
+      ]);
+    }
+
     match /inspections/{inspectionId} {
-      allow get: if isSignedIn()
-        && isValidId(inspectionId)
-        && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(inspectionId);
 
-      allow list: if isSignedIn()
-        && resource.data.ownerId == request.auth.uid;
+      allow list: if request.query.limit != null
+        && request.query.limit <= 500;
 
-      allow create: if isSignedIn()
-        && isValidId(inspectionId)
+      allow create: if isValidId(inspectionId)
         && isValidInspection(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isValidId(inspectionId)
+      allow update: if isValidId(inspectionId)
         && isValidInspection(incoming())
-        && existing().ownerId == request.auth.uid
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isQuickMeasurementUpdate() || isBulkRodResetUpdate() || isFullInspectionUpdate());
+        && (
+          isQuickMeasurementUpdate()
+          || isWorkerFieldUpdate()
+          || isBulkRodResetUpdate()
+          || isFullInspectionUpdate()
+        );
 
-      allow delete: if isSignedIn()
-        && isValidId(inspectionId)
-        && existing().ownerId == request.auth.uid;
+      allow delete: if isValidId(inspectionId)
+        && existing().kodeJembatan is string;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId);
+
+      allow list: if request.query.limit != null
+        && request.query.limit <= 200;
+
+      allow create: if isValidId(userId)
+        && isValidAppUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isValidAppUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAppUserUpdate();
+
+      allow delete: if isValidId(userId)
+        && existing().nama is string;
     }
   }
 }

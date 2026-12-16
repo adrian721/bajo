@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Plus, Save, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Eye, Plus, Save, Wrench, X } from 'lucide-react';
 import {
   ConnectionStatus,
   GroundingFormValues,
@@ -11,18 +11,25 @@ import {
   PointKey,
   STANDAR_OHM,
   evaluatePoint,
+  evaluateRodRule,
   getTodayIsoDate,
   parseOhmInput,
 } from '../types/grounding';
+import { UserRole } from '../types/user';
 
 interface QuickEntrySheetProps {
   isOpen: boolean;
+  userRole: UserRole;
   editingRecord: GroundingRecord | null;
   saving: boolean;
   onSave: (
     recordData: Omit<GroundingRecord, 'id' | 'updatedAt'>,
     existingId?: string,
     keepOpen?: boolean,
+  ) => Promise<void>;
+  onWorkerSave: (
+    id: string,
+    payload: Pick<GroundingRecord, 'jumlahRod' | 'status' | 'kendala' | 'kendalaLainnya'>,
   ) => Promise<void>;
   onClose: () => void;
 }
@@ -65,17 +72,24 @@ function recordToForm(record: GroundingRecord): GroundingFormValues {
 
 export function QuickEntrySheet({
   isOpen,
+  userRole,
   editingRecord,
   saving,
   onSave,
+  onWorkerSave,
   onClose,
 }: QuickEntrySheetProps) {
+  const isReadOnly = userRole === UserRole.USER;
+  const isWorkerMode = userRole === UserRole.PEKERJA;
+  const isAdminMode = userRole === UserRole.ADMIN;
+
   const [form, setForm] = useState<GroundingFormValues>(() =>
     editingRecord ? recordToForm(editingRecord) : createEmptyForm(),
   );
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [savedNotice, setSavedNotice] = useState<string>('');
   const kodeInputRef = useRef<HTMLInputElement>(null);
+  const rodInputRef = useRef<HTMLInputElement>(null);
   const customKendalaRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -83,9 +97,15 @@ export function QuickEntrySheet({
     setForm(editingRecord ? recordToForm(editingRecord) : createEmptyForm());
     setErrorMsg('');
     setSavedNotice('');
-    const timer = window.setTimeout(() => kodeInputRef.current?.focus(), 60);
-    return () => window.clearTimeout(timer);
-  }, [isOpen, editingRecord]);
+    if (isAdminMode) {
+      const timer = window.setTimeout(() => kodeInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(timer);
+    }
+    if (isWorkerMode) {
+      const timer = window.setTimeout(() => rodInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isOpen, editingRecord, isAdminMode, isWorkerMode]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -101,6 +121,7 @@ export function QuickEntrySheet({
   if (!isOpen) return null;
 
   const handleStatusChange = (nextStatus: ConnectionStatus) => {
+    if (isReadOnly) return;
     setErrorMsg('');
     if (nextStatus === ConnectionStatus.CONNECTED) {
       setForm((prev) => ({
@@ -119,6 +140,7 @@ export function QuickEntrySheet({
   };
 
   const handleKendalaChange = (option: IssueCategory) => {
+    if (isReadOnly) return;
     setErrorMsg('');
     setForm((prev) => ({
       ...prev,
@@ -130,7 +152,56 @@ export function QuickEntrySheet({
     }
   };
 
+  const adjustRod = (delta: number) => {
+    if (isReadOnly) return;
+    setErrorMsg('');
+    const current = Number(form.jumlahRod.trim());
+    const base = Number.isFinite(current) && current >= 0 ? Math.floor(current) : 0;
+    const next = Math.min(200, Math.max(0, base + delta));
+    setForm((prev) => ({ ...prev, jumlahRod: String(next) }));
+  };
+
   const validateAndSubmit = async (keepOpen: boolean) => {
+    if (isReadOnly) return;
+
+    const rawRod = form.jumlahRod.trim();
+    const rodNum = rawRod === '' ? 0 : Number(rawRod);
+    if (!Number.isInteger(rodNum) || rodNum < 0 || rodNum > 200) {
+      setErrorMsg('Jumlah rod harus bilangan bulat 0–200.');
+      return;
+    }
+
+    if (
+      form.status === ConnectionStatus.DISCONNECTED &&
+      form.kendala === IssueCategory.LAINNYA &&
+      !form.kendalaLainnya.trim()
+    ) {
+      setErrorMsg('Tuliskan keterangan kendala pada opsi Lainnya.');
+      customKendalaRef.current?.focus();
+      return;
+    }
+
+    if (isWorkerMode) {
+      if (!editingRecord) {
+        setErrorMsg('Role Pekerja hanya dapat memperbarui jembatan yang sudah terdaftar.');
+        return;
+      }
+      await onWorkerSave(editingRecord.id, {
+        jumlahRod: rodNum,
+        status: form.status,
+        kendala:
+          form.status === ConnectionStatus.CONNECTED
+            ? IssueCategory.NONE
+            : form.kendala,
+        kendalaLainnya:
+          form.status === ConnectionStatus.DISCONNECTED &&
+          form.kendala === IssueCategory.LAINNYA
+            ? form.kendalaLainnya.trim()
+            : '',
+      });
+      return;
+    }
+
     const kode = form.kodeJembatan.trim().toUpperCase();
     if (!kode) {
       setErrorMsg('Kode Jembatan wajib diisi.');
@@ -142,23 +213,6 @@ export function QuickEntrySheet({
     const bentangNum = rawBentang === '' ? 0 : Number(rawBentang);
     if (!Number.isFinite(bentangNum) || bentangNum < 0) {
       setErrorMsg('Panjang bentang harus berupa angka ≥ 0.');
-      return;
-    }
-
-    const rawRod = form.jumlahRod.trim();
-    const rodNum = rawRod === '' ? 0 : Number(rawRod);
-    if (!Number.isInteger(rodNum) || rodNum < 0) {
-      setErrorMsg('Jumlah rod harus bilangan bulat ≥ 0.');
-      return;
-    }
-
-    if (
-      form.status === ConnectionStatus.DISCONNECTED &&
-      form.kendala === IssueCategory.LAINNYA &&
-      !form.kendalaLainnya.trim()
-    ) {
-      setErrorMsg('Tuliskan keterangan kendala pada opsi Lainnya.');
-      customKendalaRef.current?.focus();
       return;
     }
 
@@ -254,13 +308,14 @@ export function QuickEntrySheet({
             id={`sheet-${key}`}
             type="text"
             inputMode="decimal"
+            disabled={!isAdminMode}
             value={raw}
             onChange={(e) => {
               setErrorMsg('');
               setForm((prev) => ({ ...prev, [key]: e.target.value }));
             }}
             placeholder="0.00"
-            className={`min-h-[44px] w-full rounded-xl border px-3 py-2.5 pr-8 font-mono text-sm font-semibold tabular-nums transition-colors focus:outline-none focus:ring-2 ${borderClass}`}
+            className={`min-h-[44px] w-full rounded-xl border px-3 py-2.5 pr-8 font-mono text-sm font-semibold tabular-nums transition-colors focus:outline-none focus:ring-2 disabled:cursor-not-allowed disabled:opacity-75 ${borderClass}`}
           />
           <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 font-mono text-xs text-slate-400">
             Ω
@@ -288,12 +343,20 @@ export function QuickEntrySheet({
         <div className="flex items-center justify-between gap-4 border-b border-slate-100 px-5 py-3.5">
           <div>
             <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-              {editingRecord
-                ? `Edit · ${editingRecord.kodeJembatan}`
-                : 'Input Cepat Grounding 20kV'}
+              {isReadOnly
+                ? `Detail · ${editingRecord?.kodeJembatan ?? 'Jembatan'} (Read Only)`
+                : isWorkerMode
+                  ? `Update Rod & Status · ${editingRecord?.kodeJembatan ?? ''}`
+                  : editingRecord
+                    ? `Edit · ${editingRecord.kodeJembatan}`
+                    : 'Input Cepat Grounding 20kV'}
             </h2>
             <p className="text-xs text-slate-500">
-              Parameter jembatan, status koneksi, &amp; hasil ukur F1a–F2b (≤ {STANDAR_OHM} Ω)
+              {isReadOnly
+                ? 'Mode Pengawas: tampilan lihat saja tanpa izin ubah data.'
+                : isWorkerMode
+                  ? 'Mode Pekerja: hanya menambah jumlah rod, status terkoneksi, & kendala.'
+                  : `Parameter jembatan, status koneksi, & hasil ukur F1a–F2b (≤ ${STANDAR_OHM} Ω)`}
             </p>
           </div>
           <button
@@ -330,6 +393,20 @@ export function QuickEntrySheet({
               </div>
             )}
 
+            {isReadOnly && (
+              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700">
+                <Eye className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+                <span>Mode Pengawas (Read Only): Anda hanya dapat melihat detail data jembatan.</span>
+              </div>
+            )}
+
+            {isWorkerMode && (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs font-medium text-amber-950">
+                <Wrench className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <span>Mode Pekerja: hanya kolom Jumlah Rod, Status Koneksi, dan Kendala yang dapat diperbarui.</span>
+              </div>
+            )}
+
             {/* Identitas Jembatan */}
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div className="flex flex-col gap-1">
@@ -341,13 +418,14 @@ export function QuickEntrySheet({
                   id="sheet-kode"
                   type="text"
                   required
+                  disabled={!isAdminMode}
                   value={form.kodeJembatan}
                   onChange={(e) => {
                     setErrorMsg('');
                     setForm((prev) => ({ ...prev, kodeJembatan: e.target.value }));
                   }}
                   placeholder="Contoh: JK-20KV-009"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm font-semibold uppercase text-slate-900 placeholder:font-normal placeholder:normal-case placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm font-semibold uppercase text-slate-900 placeholder:font-normal placeholder:normal-case placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
                 />
               </div>
 
@@ -358,10 +436,11 @@ export function QuickEntrySheet({
                 <input
                   id="sheet-lokasi"
                   type="text"
+                  disabled={!isAdminMode}
                   value={form.lokasi}
                   onChange={(e) => setForm((prev) => ({ ...prev, lokasi: e.target.value }))}
                   placeholder="Penyulang Merak · KM 14+200"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
                 />
               </div>
             </div>
@@ -370,20 +449,21 @@ export function QuickEntrySheet({
             <div className="grid grid-cols-3 gap-3">
               <div className="flex flex-col gap-1">
                 <label htmlFor="sheet-bentang" className="text-xs font-semibold text-slate-700">
-                  Bentang (m) <span className="text-rose-600">*</span>
+                  Bentang (cm) <span className="text-rose-600">*</span>
                 </label>
                 <input
                   id="sheet-bentang"
                   type="text"
                   inputMode="decimal"
                   required
+                  disabled={!isAdminMode}
                   value={form.bentang}
                   onChange={(e) => {
                     setErrorMsg('');
                     setForm((prev) => ({ ...prev, bentang: e.target.value }));
                   }}
-                  placeholder="28"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-sm tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                  placeholder="400"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-sm tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
                 />
               </div>
 
@@ -392,18 +472,52 @@ export function QuickEntrySheet({
                   Jumlah Rod <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  ref={rodInputRef}
                   id="sheet-rod"
                   type="number"
                   min={0}
                   max={200}
                   required
+                  disabled={isReadOnly}
                   value={form.jumlahRod}
                   onChange={(e) => {
                     setErrorMsg('');
                     setForm((prev) => ({ ...prev, jumlahRod: e.target.value }));
                   }}
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-sm tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-sm tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
                 />
+                {!isReadOnly && (
+                  <div className="flex items-center gap-1 pt-0.5">
+                    {[1, 2, 4].map((inc) => (
+                      <button
+                        key={inc}
+                        type="button"
+                        onClick={() => adjustRod(inc)}
+                        className="flex-1 rounded-lg border border-slate-200 bg-slate-50 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        +{inc}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {(() => {
+                  const bentangNum = Number(form.bentang.trim().replace(',', '.'));
+                  const rodNum = Number(form.jumlahRod.trim());
+                  const rule = evaluateRodRule({
+                    bentang: Number.isFinite(bentangNum) ? bentangNum : 0,
+                    jumlahRod: Number.isFinite(rodNum) ? rodNum : 0,
+                  });
+                  if (!rule.applicable) return null;
+                  return rule.isCompliant ? (
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      Sesuai ({rule.requiredRod} rod)
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-rose-600">
+                      Wajib {rule.requiredRod} rod
+                    </span>
+                  );
+                })()}
               </div>
 
               <div className="flex flex-col gap-1">
@@ -413,9 +527,10 @@ export function QuickEntrySheet({
                 <input
                   id="sheet-tanggal"
                   type="date"
+                  disabled={!isAdminMode}
                   value={form.tanggalUkur}
                   onChange={(e) => setForm((prev) => ({ ...prev, tanggalUkur: e.target.value }))}
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2.5 font-mono text-xs tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2.5 font-mono text-xs tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
                 />
               </div>
             </div>
@@ -428,8 +543,9 @@ export function QuickEntrySheet({
               <div className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1.5">
                 <button
                   type="button"
+                  disabled={isReadOnly}
                   onClick={() => handleStatusChange(ConnectionStatus.CONNECTED)}
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                     form.status === ConnectionStatus.CONNECTED
                       ? 'bg-white text-emerald-700 shadow-xs ring-1 ring-emerald-200'
                       : 'text-slate-600 hover:text-slate-900'
@@ -440,8 +556,9 @@ export function QuickEntrySheet({
                 </button>
                 <button
                   type="button"
+                  disabled={isReadOnly}
                   onClick={() => handleStatusChange(ConnectionStatus.DISCONNECTED)}
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                     form.status === ConnectionStatus.DISCONNECTED
                       ? 'bg-white text-amber-800 shadow-xs ring-1 ring-amber-200'
                       : 'text-slate-600 hover:text-slate-900'
@@ -464,8 +581,9 @@ export function QuickEntrySheet({
                         <button
                           key={option}
                           type="button"
+                          disabled={isReadOnly}
                           onClick={() => handleKendalaChange(option)}
-                          className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                          className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                             active
                               ? 'border-amber-600 bg-amber-100/80 text-amber-950'
                               : 'border-amber-200/80 bg-white text-slate-700 hover:border-amber-300'
@@ -486,13 +604,14 @@ export function QuickEntrySheet({
                         ref={customKendalaRef}
                         id="sheet-kendala-lain"
                         type="text"
+                        disabled={isReadOnly}
                         value={form.kendalaLainnya}
                         onChange={(e) => {
                           setErrorMsg('');
                           setForm((prev) => ({ ...prev, kendalaLainnya: e.target.value }));
                         }}
                         placeholder="Tuliskan kendala di lapangan..."
-                        className="min-h-[44px] w-full rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-500/15"
+                        className="min-h-[44px] w-full rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-500/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
                       />
                     </div>
                   )}
@@ -520,35 +639,54 @@ export function QuickEntrySheet({
               <input
                 id="sheet-catatan"
                 type="text"
+                disabled={!isAdminMode}
                 value={form.catatan}
                 onChange={(e) => setForm((prev) => ({ ...prev, catatan: e.target.value }))}
                 placeholder="Kondisi tanah, tindak lanjut, dll."
-                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
               />
             </div>
           </div>
 
           {/* Sticky Bottom Sheet CTA Bar */}
           <div className="flex flex-wrap items-center gap-2.5 border-t border-slate-200 bg-white px-5 py-3.5">
-            {!editingRecord && (
+            {isReadOnly ? (
               <button
                 type="button"
-                disabled={saving}
-                onClick={() => void validateAndSubmit(true)}
-                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-900 transition-colors hover:bg-slate-50 active:scale-[0.99] disabled:opacity-50 whitespace-nowrap"
+                onClick={onClose}
+                className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
               >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                Simpan &amp; Lanjut
+                Tutup
               </button>
+            ) : (
+              <>
+                {isAdminMode && !editingRecord && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void validateAndSubmit(true)}
+                    className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-900 transition-colors hover:bg-slate-50 active:scale-[0.99] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    Simpan &amp; Lanjut
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex min-h-[48px] flex-[1.4] items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-transform hover:bg-blue-800 active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Save className="h-4 w-4" aria-hidden="true" />
+                  {saving
+                    ? 'Menyimpan...'
+                    : isWorkerMode
+                      ? 'Simpan Rod & Status'
+                      : editingRecord
+                        ? 'Simpan Perubahan'
+                        : 'Simpan Data'}
+                </button>
+              </>
             )}
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex min-h-[48px] flex-[1.4] items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-transform hover:bg-blue-800 active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
-            >
-              <Save className="h-4 w-4" aria-hidden="true" />
-              {saving ? 'Menyimpan...' : editingRecord ? 'Simpan Perubahan' : 'Simpan Data'}
-            </button>
           </div>
         </form>
       </div>

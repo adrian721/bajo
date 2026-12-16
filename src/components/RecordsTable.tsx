@@ -19,11 +19,13 @@ import {
   KENDALA_OPTIONS,
   STANDAR_OHM,
   evaluatePoint,
+  evaluateRodRule,
   formatKendalaDisplay,
   getRecordMetrics,
   parseOhmInput,
 } from '../types/grounding';
 import { ResistanceCell } from './ResistanceCell';
+import { UserRole } from '../types/user';
 
 export type SortField = 'kodeJembatan' | 'bentang' | 'jumlahRod' | 'maxOhm' | 'tanggalUkur' | 'status';
 export type SortDirection = 'asc' | 'desc';
@@ -32,10 +34,15 @@ interface RecordsTableProps {
   records: GroundingRecord[];
   totalRecordsCount: number;
   loading: boolean;
+  userRole: UserRole;
   sortField: SortField;
   sortDirection: SortDirection;
   onSort: (field: SortField) => void;
   onInlineUpdate: (id: string, data: Omit<GroundingRecord, 'id' | 'updatedAt'>) => Promise<void>;
+  onWorkerUpdate: (
+    id: string,
+    payload: Pick<GroundingRecord, 'jumlahRod' | 'status' | 'kendala' | 'kendalaLainnya'>,
+  ) => Promise<void>;
   onOpenFullEdit: (record: GroundingRecord) => void;
   onDelete: (id: string) => Promise<void>;
   onOpenNewForm: () => void;
@@ -75,16 +82,22 @@ export function RecordsTable({
   records,
   totalRecordsCount,
   loading,
+  userRole,
   sortField,
   sortDirection,
   onSort,
   onInlineUpdate,
+  onWorkerUpdate,
   onOpenFullEdit,
   onDelete,
   onOpenNewForm,
   onSeedSamples,
   onResetFilters,
 }: RecordsTableProps) {
+  const isAdmin = userRole === UserRole.ADMIN;
+  const isPekerja = userRole === UserRole.PEKERJA;
+  const isReadOnly = userRole === UserRole.USER;
+
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
   const [draft, setDraft] = useState<InlineDraft | null>(null);
   const [inlineError, setInlineError] = useState<string>('');
@@ -92,6 +105,10 @@ export function RecordsTable({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const startInlineEdit = (record: GroundingRecord) => {
+    if (isReadOnly) {
+      onOpenFullEdit(record);
+      return;
+    }
     setConfirmDeleteId(null);
     setInlineEditId(record.id);
     setDraft(toInlineDraft(record));
@@ -105,24 +122,12 @@ export function RecordsTable({
   };
 
   const saveInlineEdit = async (record: GroundingRecord) => {
-    if (!draft) return;
+    if (!draft || isReadOnly) return;
 
-    const kode = draft.kodeJembatan.trim().toUpperCase();
-    const rawBentang = draft.bentang.trim().replace(',', '.');
-    const bentangNum = rawBentang === '' ? 0 : Number(rawBentang);
     const rawRod = draft.jumlahRod.trim();
     const rodNum = rawRod === '' ? 0 : Number(rawRod);
-
-    if (!kode) {
-      setInlineError('Kode Jembatan wajib diisi.');
-      return;
-    }
-    if (!Number.isFinite(bentangNum) || bentangNum < 0) {
-      setInlineError('Bentang harus angka ≥ 0.');
-      return;
-    }
-    if (!Number.isInteger(rodNum) || rodNum < 0) {
-      setInlineError('Jumlah rod harus bilangan bulat ≥ 0.');
+    if (!Number.isInteger(rodNum) || rodNum < 0 || rodNum > 200) {
+      setInlineError('Jumlah rod harus bilangan bulat 0–200.');
       return;
     }
     if (
@@ -131,6 +136,38 @@ export function RecordsTable({
       !draft.kendalaLainnya.trim()
     ) {
       setInlineError('Isi detail kendala lainnya.');
+      return;
+    }
+
+    if (isPekerja) {
+      setBusyId(record.id);
+      try {
+        await onWorkerUpdate(record.id, {
+          jumlahRod: rodNum,
+          status: draft.status,
+          kendala: draft.status === ConnectionStatus.CONNECTED ? IssueCategory.NONE : draft.kendala,
+          kendalaLainnya:
+            draft.status === ConnectionStatus.DISCONNECTED && draft.kendala === IssueCategory.LAINNYA
+              ? draft.kendalaLainnya.trim()
+              : '',
+        });
+        cancelInlineEdit();
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
+    const kode = draft.kodeJembatan.trim().toUpperCase();
+    const rawBentang = draft.bentang.trim().replace(',', '.');
+    const bentangNum = rawBentang === '' ? 0 : Number(rawBentang);
+
+    if (!kode) {
+      setInlineError('Kode Jembatan wajib diisi.');
+      return;
+    }
+    if (!Number.isFinite(bentangNum) || bentangNum < 0) {
+      setInlineError('Bentang harus angka ≥ 0.');
       return;
     }
 
@@ -258,24 +295,28 @@ export function RecordsTable({
             Database Firestore Masih Kosong
           </h3>
           <p className="text-sm text-slate-500">
-            Mulai catat pengukuran rod grounding jembatan kabel 20kV baru, atau muat 8 data contoh lapangan untuk pengujian cepat.
+            {isAdmin
+              ? 'Mulai catat pengukuran rod grounding jembatan kabel 20kV baru, atau muat 8 data contoh lapangan untuk pengujian cepat.'
+              : 'Belum ada data jembatan kabel di database. Hubungi Admin untuk menambahkan daftar jembatan awal.'}
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={onOpenNewForm}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-800"
-            >
-              Input Data Lapangan
-            </button>
-            <button
-              type="button"
-              onClick={() => void onSeedSamples()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
-            >
-              Muat 8 Data Contoh
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={onOpenNewForm}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-800"
+              >
+                Input Data Lapangan
+              </button>
+              <button
+                type="button"
+                onClick={() => void onSeedSamples()}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+              >
+                Muat 8 Data Contoh
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -394,42 +435,81 @@ export function RecordsTable({
               {records.map((rec) => {
                 const isEditing = inlineEditId === rec.id && draft !== null;
                 const metrics = getRecordMetrics(rec);
+                const rodRule = evaluateRodRule(rec);
                 const isBusy = busyId === rec.id;
 
-                if (isEditing && draft) {
+                if (isEditing && draft && !isReadOnly) {
                   return (
                     <tr key={rec.id} className="bg-blue-50/40">
                       <td className="py-2.5 pl-4 pr-3 align-top">
-                        <input
-                          type="text"
-                          value={draft.kodeJembatan}
-                          onChange={(e) => setDraft({ ...draft, kodeJembatan: e.target.value })}
-                          onKeyDown={(e) => handleInlineKeyDown(e, rec)}
-                          aria-label="Kode Jembatan"
-                          className="w-32 rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-xs font-semibold uppercase text-slate-900 focus:border-blue-700 focus:outline-none"
-                        />
+                        {isAdmin ? (
+                          <input
+                            type="text"
+                            value={draft.kodeJembatan}
+                            onChange={(e) => setDraft({ ...draft, kodeJembatan: e.target.value })}
+                            onKeyDown={(e) => handleInlineKeyDown(e, rec)}
+                            aria-label="Kode Jembatan"
+                            className="w-32 rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-xs font-semibold uppercase text-slate-900 focus:border-blue-700 focus:outline-none"
+                          />
+                        ) : (
+                          <div>
+                            <div className="font-mono text-sm font-bold text-slate-900">
+                              {rec.kodeJembatan}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {rec.lokasi || 'Tanpa lokasi'}
+                            </div>
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right align-top">
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={draft.bentang}
-                          onChange={(e) => setDraft({ ...draft, bentang: e.target.value })}
-                          onKeyDown={(e) => handleInlineKeyDown(e, rec)}
-                          aria-label="Bentang meter"
-                          className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
-                        />
+                        {isAdmin ? (
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={draft.bentang}
+                            onChange={(e) => setDraft({ ...draft, bentang: e.target.value })}
+                            onKeyDown={(e) => handleInlineKeyDown(e, rec)}
+                            aria-label="Bentang cm"
+                            className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
+                          />
+                        ) : (
+                          <span className="font-mono text-xs tabular-nums text-slate-600">
+                            {rec.bentang > 0 ? `${rec.bentang} cm` : '—'}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right align-top">
-                        <input
-                          type="number"
-                          min={0}
-                          value={draft.jumlahRod}
-                          onChange={(e) => setDraft({ ...draft, jumlahRod: e.target.value })}
-                          onKeyDown={(e) => handleInlineKeyDown(e, rec)}
-                          aria-label="Jumlah Rod"
-                          className="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
-                        />
+                        <div className="flex flex-col items-end gap-1">
+                          <input
+                            type="number"
+                            min={0}
+                            max={200}
+                            value={draft.jumlahRod}
+                            onChange={(e) => setDraft({ ...draft, jumlahRod: e.target.value })}
+                            onKeyDown={(e) => handleInlineKeyDown(e, rec)}
+                            aria-label="Jumlah Rod"
+                            className="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
+                          />
+                          <div className="flex items-center gap-1">
+                            {[1, 2].map((inc) => (
+                              <button
+                                key={inc}
+                                type="button"
+                                onClick={() => {
+                                  const cur = Number(draft.jumlahRod) || 0;
+                                  setDraft({
+                                    ...draft,
+                                    jumlahRod: String(Math.min(200, Math.max(0, cur + inc))),
+                                  });
+                                }}
+                                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                              >
+                                +{inc}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 align-top">
                         <div className="flex flex-col gap-1.5">
@@ -488,19 +568,19 @@ export function RecordsTable({
                         </div>
                       </td>
                       <td className="px-2 py-2.5 text-right align-top">
-                        {renderInlineOhmInput('f1a', rec)}
+                        {isAdmin ? renderInlineOhmInput('f1a', rec) : <ResistanceCell value={rec.f1a} label="F1a" compact />}
                       </td>
                       <td className="px-2 py-2.5 text-right align-top">
-                        {renderInlineOhmInput('f1b', rec)}
+                        {isAdmin ? renderInlineOhmInput('f1b', rec) : <ResistanceCell value={rec.f1b} label="F1b" compact />}
                       </td>
                       <td className="px-2 py-2.5 text-right align-top">
-                        {renderInlineOhmInput('f2a', rec)}
+                        {isAdmin ? renderInlineOhmInput('f2a', rec) : <ResistanceCell value={rec.f2a} label="F2a" compact />}
                       </td>
                       <td className="px-2 py-2.5 text-right align-top">
-                        {renderInlineOhmInput('f2b', rec)}
+                        {isAdmin ? renderInlineOhmInput('f2b', rec) : <ResistanceCell value={rec.f2b} label="F2b" compact />}
                       </td>
                       <td className="px-3 py-2.5 align-top text-xs text-slate-500">
-                        Enter simpan
+                        {isPekerja ? 'Mode Pekerja' : 'Enter simpan'}
                       </td>
                       <td className="py-2.5 pl-3 pr-4 text-right align-top">
                         <div className="inline-flex items-center gap-1.5">
@@ -531,10 +611,19 @@ export function RecordsTable({
                 return (
                   <tr key={rec.id} className="transition-colors hover:bg-slate-50/90">
                     <td className="py-3 pl-4 pr-3 align-middle">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-sm font-bold text-slate-900">
                           {rec.kodeJembatan}
                         </span>
+                        {rodRule.applicable && !rodRule.isCompliant && (
+                          <span
+                            title={rodRule.ruleLabel}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-rose-700 whitespace-nowrap"
+                          >
+                            <AlertTriangle className="h-3 w-3 shrink-0 text-rose-600" aria-hidden="true" />
+                            {rodRule.shortBadge}
+                          </span>
+                        )}
                         {rec.hasPendingWrites && (
                           <span
                             title="Disimpan lokal, menunggu koneksi untuk sinkronisasi otomatis"
@@ -551,10 +640,23 @@ export function RecordsTable({
                       </div>
                     </td>
                     <td className="px-3 py-3 text-right align-middle font-mono text-sm tabular-nums text-slate-700 whitespace-nowrap">
-                      {rec.bentang > 0 ? `${rec.bentang} m` : '—'}
+                      {rec.bentang > 0 ? `${rec.bentang} cm` : '—'}
                     </td>
-                    <td className="px-3 py-3 text-right align-middle font-mono text-sm tabular-nums text-slate-700 whitespace-nowrap">
-                      {rec.jumlahRod}
+                    <td className="px-3 py-3 text-right align-middle font-mono text-sm tabular-nums whitespace-nowrap">
+                      <div
+                        className={
+                          rodRule.applicable && !rodRule.isCompliant
+                            ? 'font-bold text-rose-700'
+                            : 'text-slate-700'
+                        }
+                      >
+                        {rec.jumlahRod}
+                      </div>
+                      {rodRule.applicable && !rodRule.isCompliant && (
+                        <div className="font-sans text-[10px] font-semibold text-rose-600">
+                          Wajib {rodRule.requiredRod}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-3 align-middle">
                       {rec.status === ConnectionStatus.CONNECTED ? (
@@ -614,7 +716,15 @@ export function RecordsTable({
                       )}
                     </td>
                     <td className="py-3 pl-3 pr-4 text-right align-middle">
-                      {confirmDeleteId === rec.id ? (
+                      {isReadOnly ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenFullEdit(rec)}
+                          className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          Detail
+                        </button>
+                      ) : confirmDeleteId === rec.id && isAdmin ? (
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
@@ -648,24 +758,26 @@ export function RecordsTable({
                             className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
                             <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                            Edit Cepat
+                            {isPekerja ? 'Update Rod & Status' : 'Edit Cepat'}
                           </button>
                           <button
                             type="button"
                             onClick={() => onOpenFullEdit(rec)}
-                            title="Buka Bottom Sheet Edit Lengkap"
+                            title={isPekerja ? 'Buka Form Rod & Status' : 'Buka Bottom Sheet Edit Lengkap'}
                             className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                           >
                             <FileText className="h-4 w-4" aria-hidden="true" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(rec.id)}
-                            title="Hapus"
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-700"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(rec.id)}
+                              title="Hapus"
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-700"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
                       )}
                     </td>
@@ -681,10 +793,11 @@ export function RecordsTable({
       <div className="space-y-3 lg:hidden">
         {records.map((rec) => {
           const metrics = getRecordMetrics(rec);
+          const rodRule = evaluateRodRule(rec);
           const isInline = inlineEditId === rec.id && draft !== null;
           const isBusy = busyId === rec.id;
 
-          if (isInline && draft) {
+          if (isInline && draft && !isReadOnly) {
             return (
               <article
                 key={rec.id}
@@ -692,7 +805,7 @@ export function RecordsTable({
               >
                 <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
                   <span className="text-xs font-bold text-blue-700">
-                    Edit Cepat · {rec.kodeJembatan}
+                    {isPekerja ? `Update Rod & Status · ${rec.kodeJembatan}` : `Edit Cepat · ${rec.kodeJembatan}`}
                   </span>
                   <button
                     type="button"
@@ -709,19 +822,21 @@ export function RecordsTable({
                     <label className="mb-1 block text-[11px] font-semibold text-slate-600">Kode</label>
                     <input
                       type="text"
+                      disabled={!isAdmin}
                       value={draft.kodeJembatan}
                       onChange={(e) => setDraft({ ...draft, kodeJembatan: e.target.value })}
-                      className="min-h-[44px] w-full rounded-xl border border-slate-300 px-2.5 font-mono text-xs font-bold uppercase"
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 px-2.5 font-mono text-xs font-bold uppercase disabled:bg-slate-100 disabled:text-slate-500"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">Bentang (m)</label>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">Bentang (cm)</label>
                     <input
                       type="text"
                       inputMode="decimal"
+                      disabled={!isAdmin}
                       value={draft.bentang}
                       onChange={(e) => setDraft({ ...draft, bentang: e.target.value })}
-                      className="min-h-[44px] w-full rounded-xl border border-slate-300 px-2.5 font-mono text-xs tabular-nums"
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 px-2.5 font-mono text-xs tabular-nums disabled:bg-slate-100 disabled:text-slate-500"
                     />
                   </div>
                   <div>
@@ -729,12 +844,35 @@ export function RecordsTable({
                     <input
                       type="number"
                       min={0}
+                      max={200}
                       value={draft.jumlahRod}
                       onChange={(e) => setDraft({ ...draft, jumlahRod: e.target.value })}
                       className="min-h-[44px] w-full rounded-xl border border-slate-300 px-2.5 font-mono text-xs tabular-nums"
                     />
                   </div>
                 </div>
+
+                {isPekerja && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <span className="text-[11px] font-semibold text-slate-500">Tambah cepat rod:</span>
+                    {[1, 2, 4].map((inc) => (
+                      <button
+                        key={inc}
+                        type="button"
+                        onClick={() => {
+                          const cur = Number(draft.jumlahRod) || 0;
+                          setDraft({
+                            ...draft,
+                            jumlahRod: String(Math.min(200, Math.max(0, cur + inc))),
+                          });
+                        }}
+                        className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                      >
+                        +{inc}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <div className="mt-3 space-y-2">
                   <select
@@ -789,16 +927,18 @@ export function RecordsTable({
                     )}
                 </div>
 
-                <div className="mt-3 grid grid-cols-4 gap-2">
-                  {(['f1a', 'f1b', 'f2a', 'f2b'] as const).map((pt) => (
-                    <div key={pt}>
-                      <label className="mb-1 block text-center text-[11px] font-semibold uppercase text-slate-500">
-                        {pt}
-                      </label>
-                      {renderInlineOhmInput(pt, rec, true)}
-                    </div>
-                  ))}
-                </div>
+                {isAdmin && (
+                  <div className="mt-3 grid grid-cols-4 gap-2">
+                    {(['f1a', 'f1b', 'f2a', 'f2b'] as const).map((pt) => (
+                      <div key={pt}>
+                        <label className="mb-1 block text-center text-[11px] font-semibold uppercase text-slate-500">
+                          {pt}
+                        </label>
+                        {renderInlineOhmInput(pt, rec, true)}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 <div className="mt-4 flex items-center gap-2">
                   <button
@@ -847,10 +987,19 @@ export function RecordsTable({
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h3 className="truncate font-mono text-base font-bold text-slate-900">
                         {rec.kodeJembatan}
                       </h3>
+                      {rodRule.applicable && !rodRule.isCompliant && (
+                        <span
+                          title={rodRule.ruleLabel}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 whitespace-nowrap"
+                        >
+                          <AlertTriangle className="h-3 w-3 shrink-0 text-rose-600" aria-hidden="true" />
+                          {rodRule.shortBadge}
+                        </span>
+                      )}
                     </div>
                     <p className="mt-0.5 truncate text-xs text-slate-500">
                       {rec.lokasi || 'Tanpa keterangan lokasi'}
@@ -871,11 +1020,23 @@ export function RecordsTable({
               {/* Clean Unboxed Metadata Line */}
               <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-slate-100 pt-2.5 text-xs text-slate-600">
                 <span>
-                  Bentang <strong className="font-mono tabular-nums text-slate-900">{rec.bentang > 0 ? `${rec.bentang} m` : '—'}</strong>
+                  Bentang <strong className="font-mono tabular-nums text-slate-900">{rec.bentang > 0 ? `${rec.bentang} cm` : '—'}</strong>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  <strong className="font-mono tabular-nums text-slate-900">{rec.jumlahRod}</strong> Rod
+                  <strong
+                    className={`font-mono tabular-nums ${
+                      rodRule.applicable && !rodRule.isCompliant ? 'text-rose-700' : 'text-slate-900'
+                    }`}
+                  >
+                    {rec.jumlahRod}
+                  </strong>{' '}
+                  Rod
+                  {rodRule.applicable && !rodRule.isCompliant && (
+                    <span className="ml-1 font-semibold text-rose-600">
+                      (Wajib {rodRule.requiredRod})
+                    </span>
+                  )}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-500">{rec.tanggalUkur}</span>
@@ -931,7 +1092,15 @@ export function RecordsTable({
 
               {/* Mobile Card Action Row (>= 44px touch targets) */}
               <div className="mt-3 flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
-                {confirmDeleteId === rec.id ? (
+                {isReadOnly ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenFullEdit(rec)}
+                    className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    Lihat Detail
+                  </button>
+                ) : confirmDeleteId === rec.id && isAdmin ? (
                   <>
                     <span className="mr-auto text-xs font-semibold text-rose-700">Hapus data ini?</span>
                     <button
@@ -960,29 +1129,31 @@ export function RecordsTable({
                   </>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(rec.id)}
-                      aria-label={`Hapus ${rec.kodeJembatan}`}
-                      className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 px-3.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      Hapus
-                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(rec.id)}
+                        aria-label={`Hapus ${rec.kodeJembatan}`}
+                        className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 px-3.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Hapus
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => startInlineEdit(rec)}
                       className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                     >
                       <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                      Edit Cepat
+                      {isPekerja ? 'Update Rod & Status' : 'Edit Cepat'}
                     </button>
                     <button
                       type="button"
                       onClick={() => onOpenFullEdit(rec)}
                       className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-blue-700 px-4 text-xs font-semibold text-white hover:bg-blue-800"
                     >
-                      Edit Lengkap
+                      {isPekerja ? 'Form Rod' : 'Edit Lengkap'}
                     </button>
                   </>
                 )}

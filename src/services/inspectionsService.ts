@@ -9,7 +9,6 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -24,6 +23,7 @@ import {
 import { OperationType, handleFirestoreError } from '../utils/firestoreErrors';
 
 const COLLECTION_NAME = 'inspections';
+const DEFAULT_OWNER_ID = 'tim-lapangan';
 
 export interface WriteOutcome {
   queuedOffline: boolean;
@@ -156,14 +156,12 @@ function mapSnapshotDoc(
 }
 
 export function subscribeInspections(
-  uid: string,
   onData: (records: GroundingRecord[], meta: SyncMetadata) => void,
   onError: (err: Error) => void,
 ): () => void {
   const q = query(
     collection(db, COLLECTION_NAME),
-    where('ownerId', '==', uid),
-    limit(300),
+    limit(500),
   );
 
   return onSnapshot(
@@ -194,7 +192,6 @@ export function subscribeInspections(
 }
 
 export async function createInspection(
-  uid: string,
   data: Omit<GroundingRecord, 'id' | 'updatedAt'>,
 ): Promise<WriteOutcome & { id: string }> {
   const id = `insp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -204,7 +201,7 @@ export async function createInspection(
   const outcome = await awaitWriteWithOfflineFallback(
     setDoc(doc(db, COLLECTION_NAME, id), {
       ...clean,
-      ownerId: uid,
+      ownerId: DEFAULT_OWNER_ID,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     }),
@@ -250,6 +247,39 @@ export async function updateQuickMeasurements(
   );
 }
 
+export async function updateWorkerInspection(
+  id: string,
+  payload: Pick<GroundingRecord, 'jumlahRod' | 'status' | 'kendala' | 'kendalaLainnya'>,
+): Promise<WriteOutcome> {
+  const path = `${COLLECTION_NAME}/${id}`;
+  const status =
+    payload.status === ConnectionStatus.DISCONNECTED
+      ? ConnectionStatus.DISCONNECTED
+      : ConnectionStatus.CONNECTED;
+  const kendala =
+    status === ConnectionStatus.CONNECTED
+      ? IssueCategory.NONE
+      : (payload.kendala ?? IssueCategory.NONE);
+  const kendalaLainnya =
+    status === ConnectionStatus.DISCONNECTED && kendala === IssueCategory.LAINNYA
+      ? payload.kendalaLainnya.trim().slice(0, 200) || 'Kendala lainnya'
+      : '';
+  const rawRod = Number(payload.jumlahRod);
+  const safeRod = Number.isFinite(rawRod) ? Math.round(clampNumber(rawRod, 0, 200)) : 0;
+
+  return awaitWriteWithOfflineFallback(
+    updateDoc(doc(db, COLLECTION_NAME, id), {
+      jumlahRod: safeRod,
+      status,
+      kendala,
+      kendalaLainnya,
+      updatedAt: serverTimestamp(),
+    }),
+    OperationType.UPDATE,
+    path,
+  );
+}
+
 export async function deleteInspection(id: string): Promise<WriteOutcome> {
   const path = `${COLLECTION_NAME}/${id}`;
   return awaitWriteWithOfflineFallback(
@@ -259,7 +289,7 @@ export async function deleteInspection(id: string): Promise<WriteOutcome> {
   );
 }
 
-export async function seedSampleInspections(uid: string): Promise<WriteOutcome> {
+export async function seedSampleInspections(): Promise<WriteOutcome> {
   const batch = writeBatch(db);
   INITIAL_SAMPLE_RECORDS.slice(0, 8).forEach((sample, idx) => {
     const id = `sample_${Date.now()}_${idx}`;
@@ -280,7 +310,7 @@ export async function seedSampleInspections(uid: string): Promise<WriteOutcome> 
     });
     batch.set(doc(db, COLLECTION_NAME, id), {
       ...clean,
-      ownerId: uid,
+      ownerId: DEFAULT_OWNER_ID,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });

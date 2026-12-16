@@ -107,6 +107,56 @@ export function getRecordMetrics(record: Pick<GroundingRecord, 'f1a' | 'f1b' | '
   };
 }
 
+export interface RodRuleEvaluation {
+  applicable: boolean;
+  requiredRod: 2 | 4 | null;
+  isCompliant: boolean;
+  ruleLabel: string;
+  shortBadge: string;
+}
+
+export function evaluateRodRule(
+  record: Pick<GroundingRecord, 'bentang' | 'jumlahRod'>,
+): RodRuleEvaluation {
+  const bentang = Number(record.bentang);
+  const jumlahRod = Number(record.jumlahRod);
+
+  if (!Number.isFinite(bentang) || bentang <= 0) {
+    return {
+      applicable: false,
+      requiredRod: null,
+      isCompliant: false,
+      ruleLabel: 'Bentang belum diisi',
+      shortBadge: '',
+    };
+  }
+
+  if (!Number.isFinite(jumlahRod) || jumlahRod <= 0) {
+    return {
+      applicable: false,
+      requiredRod: null,
+      isCompliant: false,
+      ruleLabel: 'Rod 0 (diabaikan)',
+      shortBadge: '',
+    };
+  }
+
+  const requiredRod: 2 | 4 = bentang >= 400 ? 4 : 2;
+  const isCompliant = jumlahRod === requiredRod;
+  const ruleLabel =
+    bentang >= 400
+      ? `Bentang ≥ 400 cm (4 m) wajib 4 rod (terpasang ${jumlahRod})`
+      : `Bentang < 400 cm (4 m) wajib 2 rod (terpasang ${jumlahRod})`;
+
+  return {
+    applicable: true,
+    requiredRod,
+    isCompliant,
+    ruleLabel,
+    shortBadge: isCompliant ? '' : `Rod ${jumlahRod}/${requiredRod}`,
+  };
+}
+
 export function formatOhm(value: number | null): string {
   if (value === null || Number.isNaN(value)) return '—';
   return `${value.toFixed(2)} Ω`;

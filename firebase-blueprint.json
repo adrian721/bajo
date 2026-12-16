@@ -10,7 +10,7 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "UID petugas lapangan pemilik dokumen."
+          "description": "ID pembuat atau tim pencatat dokumen."
         },
         "kodeJembatan": {
           "type": "string",
@@ -25,7 +25,7 @@
         },
         "bentang": {
           "type": "number",
-          "description": "Panjang bentang jembatan kabel (0 jika belum diukur, <= 5000)."
+          "description": "Panjang bentang jembatan kabel dalam satuan cm (0 jika belum diukur, <= 5000)."
         },
         "jumlahRod": {
           "type": "integer",
@@ -105,6 +105,66 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AppUser": {
+      "title": "AppUser",
+      "description": "Profil pengguna aplikasi pendataan grounding dengan pembagian hak akses role admin, pekerja, atau user (pengawas read only) serta hash password per pengguna.",
+      "type": "object",
+      "properties": {
+        "nama": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Nama lengkap atau nama tim petugas."
+        },
+        "jabatan": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Unit kerja, regu, atau jabatan pengguna."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "pekerja", "user"],
+          "maxLength": 20,
+          "description": "Peran akses: admin (edit full), pekerja (input rod, status terkoneksi & kendala), user (pengawas read only + ekspor PDF)."
+        },
+        "aktif": {
+          "type": "boolean",
+          "description": "Status keaktifan akun pengguna."
+        },
+        "passwordHash": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^([a-f0-9]{64})?$",
+          "description": "Hash PBKDF2-SHA256 password pengguna dalam format hex (kosong jika belum diatur)."
+        },
+        "passwordSalt": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^([a-f0-9]{32})?$",
+          "description": "Salt acak 16-byte dalam format hex untuk verifikasi password."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat profil dibuat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat profil diperbarui."
+        }
+      },
+      "required": [
+        "nama",
+        "jabatan",
+        "role",
+        "aktif",
+        "passwordHash",
+        "passwordSalt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -112,7 +172,13 @@
       "schema": {
         "$ref": "#/entities/Inspection"
       },
-      "description": "Koleksi dokumen pendataan lapangan rod grounding jembatan kabel 20kV per petugas lapangan."
+      "description": "Koleksi dokumen pendataan lapangan rod grounding jembatan kabel 20kV."
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AppUser"
+      },
+      "description": "Koleksi daftar pengguna, peran akses (admin, pekerja, pengawas), dan kredensial hash per pengguna."
     }
   }
 }

@@ -52,6 +52,23 @@ export function StandardsGuideView() {
               </li>
             </ul>
           </div>
+
+          <div className="border-t border-slate-100 pt-5">
+            <h3 className="text-sm font-bold text-slate-900">
+              03. Ketentuan Jumlah Rod Berdasarkan Panjang Bentang
+            </h3>
+            <ul className="mt-2.5 space-y-2 text-sm text-slate-600">
+              <li>
+                <strong className="font-mono text-slate-900">Bentang ≥ 400 cm (4 m)</strong> — Wajib terpasang <strong className="text-slate-900">4 rod</strong> grounding.
+              </li>
+              <li>
+                <strong className="font-mono text-slate-900">Bentang &lt; 400 cm (4 m)</strong> — Wajib terpasang <strong className="text-slate-900">2 rod</strong> grounding.
+              </li>
+              <li className="text-xs text-slate-500">
+                Catatan: Data dengan jumlah rod <strong className="font-mono text-slate-700">0</strong> dikecualikan dari penandaan pelanggaran aturan.
+              </li>
+            </ul>
+          </div>
         </div>
       </section>
 

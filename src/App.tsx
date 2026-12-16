@@ -1,30 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
-  AlertTriangle,
   BarChart3,
   BookOpen,
   CheckCircle2,
   ClipboardList,
-  Copy,
-  Database,
-  ExternalLink,
   FileSpreadsheet,
   FileText,
-  LogIn,
   LogOut,
   Plus,
   PlusCircle,
   RefreshCw,
   Search,
+  Users,
   WifiOff,
 } from 'lucide-react';
+import { AccountAuthModal } from './components/AccountAuthModal';
 import { AnalyticsView } from './components/AnalyticsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickEntrySheet } from './components/QuickEntrySheet';
 import { RecordsTable, SortDirection, SortField } from './components/RecordsTable';
 import { StandardsGuideView } from './components/StandardsGuideView';
-import { auth, googleProvider } from './firebase';
+import { UserDashboardView } from './components/UserDashboardView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   createInspection,
@@ -32,7 +28,17 @@ import {
   seedSampleInspections,
   subscribeInspections,
   updateInspection,
+  updateWorkerInspection,
 } from './services/inspectionsService';
+import {
+  createAppUser,
+  deleteAppUser,
+  seedDefaultUsersWithPasswords,
+  setUserPassword,
+  subscribeUsers,
+  updateAppUser,
+  verifyStoredUserPassword,
+} from './services/usersService';
 import {
   ConnectionStatus,
   GroundingRecord,
@@ -41,31 +47,41 @@ import {
   STANDAR_OHM,
   SyncMetadata,
   compareInspectionRecords,
+  evaluateRodRule,
   extractGroupCode,
   formatKendalaDisplay,
   getRecordMetrics,
   matchesGroupOrLokasiFilter,
   normalizeSearchText,
 } from './types/grounding';
+import {
+  AppUserProfile,
+  DEFAULT_PRESET_USERS,
+  ROLE_META,
+  UserRole,
+} from './types/user';
 import { exportRecordsToExcel } from './utils/exportExcel';
 import { exportRecordsToPdf } from './utils/exportPdf';
 
-type ActiveTab = 'rekap' | 'analitik' | 'laporan' | 'panduan';
+type ActiveTab = 'rekap' | 'analitik' | 'laporan' | 'users' | 'panduan';
+const LAST_USER_ID_KEY = 'grounding_last_user_id';
+
+function getStoredLastUserId(): string {
+  try {
+    return window.localStorage.getItem(LAST_USER_ID_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
 type StatusFilter = 'semua' | ConnectionStatus;
 type ComplianceFilter = 'semua' | 'memenuhi' | 'melebihi' | 'belum_diukur';
 type KendalaFilter = 'semua' | IssueCategory;
+type RodRuleFilter = 'semua' | 'tidak_sesuai' | 'sesuai';
 type GroupFilter = string;
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState<boolean>(false);
-  const [authError, setAuthError] = useState<string>('');
-  const [authErrorCode, setAuthErrorCode] = useState<string>('');
-  const [copiedDomain, setCopiedDomain] = useState<boolean>(false);
-  const [signingIn, setSigningIn] = useState<boolean>(false);
-
   const [records, setRecords] = useState<GroundingRecord[]>([]);
-  const [loadingRecords, setLoadingRecords] = useState<boolean>(false);
+  const [loadingRecords, setLoadingRecords] = useState<boolean>(true);
   const [firestoreError, setFirestoreError] = useState<Error | null>(null);
   const [syncMeta, setSyncMeta] = useState<SyncMetadata>({
     fromCache: false,
@@ -86,9 +102,17 @@ export default function App() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('semua');
   const [complianceFilter, setComplianceFilter] = useState<ComplianceFilter>('semua');
   const [kendalaFilter, setKendalaFilter] = useState<KendalaFilter>('semua');
+  const [rodRuleFilter, setRodRuleFilter] = useState<RodRuleFilter>('semua');
   const [groupFilter, setGroupFilter] = useState<GroupFilter>('semua');
   const [sortField, setSortField] = useState<SortField>('kodeJembatan');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+
+  const [users, setUsers] = useState<AppUserProfile[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState<boolean>(true);
+  const [savingUser, setSavingUser] = useState<boolean>(false);
+  const [verifiedUserId, setVerifiedUserId] = useState<string | null>(null);
+  const [lastUserId, setLastUserId] = useState<string>(() => getStoredLastUserId());
+  const [switchTargetUser, setSwitchTargetUser] = useState<AppUserProfile | null>(null);
 
   const [toastMessage, setToastMessage] = useState<string>('');
 
@@ -98,24 +122,8 @@ export default function App() {
   }
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (!nextUser) {
-        setRecords([]);
-        setLoadingRecords(false);
-        setSyncMeta({ fromCache: false, hasPendingWrites: false, pendingCount: 0 });
-        wasPendingRef.current = false;
-      }
-    });
-    return unsubscribe;
-  }, []);
-
-  useEffect(() => {
-    if (!authReady || !user?.uid) return;
     setLoadingRecords(true);
     const unsubscribe = subscribeInspections(
-      user.uid,
       (items, meta) => {
         setRecords(items);
         setSyncMeta(meta);
@@ -132,7 +140,22 @@ export default function App() {
       },
     );
     return unsubscribe;
-  }, [authReady, user?.uid]);
+  }, []);
+
+  useEffect(() => {
+    setLoadingUsers(true);
+    const unsubscribe = subscribeUsers(
+      (items) => {
+        setUsers(items);
+        setLoadingUsers(false);
+      },
+      (err) => {
+        setLoadingUsers(false);
+        setFirestoreError(err);
+      },
+    );
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -144,52 +167,76 @@ export default function App() {
     setToastMessage(msg);
   };
 
-  const handleSignIn = async () => {
-    setAuthError('');
-    setAuthErrorCode('');
-    setSigningIn(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code ?? '')
-          : '';
-      setAuthErrorCode(code);
+  const hasPasswordProtectedUsers = useMemo(
+    () => users.some((u) => u.aktif && u.hasPassword),
+    [users],
+  );
 
-      if (code === 'auth/unauthorized-domain') {
-        setAuthError(
-          `Domain "${window.location.hostname}" belum diizinkan di Firebase Authentication.`,
-        );
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError(
-          'Pop-up login diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba lagi.',
-        );
-      } else if (code === 'auth/popup-closed-by-user') {
-        setAuthError('Jendela login ditutup sebelum selesai. Silakan coba lagi.');
-      } else {
-        const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
-        setAuthError(msg);
-      }
-    } finally {
-      setSigningIn(false);
+  const verifiedUser = useMemo(() => {
+    if (!verifiedUserId) return null;
+    return users.find((u) => u.id === verifiedUserId && u.aktif) ?? null;
+  }, [users, verifiedUserId]);
+
+  const needsLoginLock = !loadingUsers && hasPasswordProtectedUsers && !verifiedUser;
+
+  const activeUser: AppUserProfile = useMemo(() => {
+    if (verifiedUser) return verifiedUser;
+
+    // Initial setup / legacy users without password yet
+    const legacyMatch = users.find((u) => u.id === lastUserId && u.aktif);
+    if (legacyMatch) return legacyMatch;
+
+    const firstActive = users.find((u) => u.aktif);
+    if (firstActive) return firstActive;
+
+    return {
+      ...DEFAULT_PRESET_USERS[0],
+      hasPassword: false,
+      createdAt: '',
+      updatedAt: '',
+    };
+  }, [verifiedUser, users, lastUserId]);
+
+  const activeRole = activeUser.role;
+  const roleMeta = ROLE_META[activeRole];
+  const isAdmin = activeRole === UserRole.ADMIN;
+  const canViewSummary = roleMeta.canViewSummary;
+  const canViewAnalytics = roleMeta.canViewAnalytics;
+  const canExportExcel = roleMeta.canExportExcel;
+  const canExportPdf = roleMeta.canExportPdf;
+  const canViewLaporan = canExportExcel || canExportPdf;
+  const canViewUserDashboard = activeRole !== UserRole.USER;
+
+  useEffect(() => {
+    if (
+      (!canViewAnalytics && activeTab === 'analitik') ||
+      (!canViewLaporan && activeTab === 'laporan') ||
+      (!canViewUserDashboard && activeTab === 'users')
+    ) {
+      setActiveTab('rekap');
     }
-  };
+  }, [canViewAnalytics, canViewLaporan, canViewUserDashboard, activeTab]);
 
-  const handleCopyHostname = async () => {
+  const handleAuthenticatedUser = (nextUser: AppUserProfile) => {
+    setVerifiedUserId(nextUser.id);
+    setLastUserId(nextUser.id);
     try {
-      await navigator.clipboard.writeText(window.location.hostname);
-      setCopiedDomain(true);
-      window.setTimeout(() => setCopiedDomain(false), 2500);
+      window.localStorage.setItem(LAST_USER_ID_KEY, nextUser.id);
     } catch {
-      // Clipboard API unavailable
+      // ignore storage errors
     }
-  };
-
-  const handleSignOut = async () => {
-    await signOut(auth);
+    setSwitchTargetUser(null);
     setIsSheetOpen(false);
     setEditingRecord(null);
+    showToast(`Masuk sebagai ${nextUser.nama} (${ROLE_META[nextUser.role].label}).`);
+  };
+
+  const handleLockSession = () => {
+    setVerifiedUserId(null);
+    setSwitchTargetUser(null);
+    setIsSheetOpen(false);
+    setEditingRecord(null);
+    setActiveTab('rekap');
   };
 
   const groupLokasiOptions = useMemo(() => {
@@ -255,6 +302,15 @@ export default function App() {
         }
       }
 
+      if (rodRuleFilter !== 'semua') {
+        const rodRule = evaluateRodRule(rec);
+        if (rodRuleFilter === 'tidak_sesuai') {
+          if (!rodRule.applicable || rodRule.isCompliant) return false;
+        } else if (rodRuleFilter === 'sesuai') {
+          if (!rodRule.applicable || !rodRule.isCompliant) return false;
+        }
+      }
+
       if (qCompact) {
         const kendalaText = formatKendalaDisplay(rec);
         const fields = [rec.kodeJembatan, rec.lokasi, rec.catatan, kendalaText];
@@ -298,7 +354,7 @@ export default function App() {
       }
       return compareInspectionRecords(a, b);
     });
-  }, [records, searchQuery, statusFilter, complianceFilter, kendalaFilter, groupFilter, sortField, sortDirection]);
+    }, [records, searchQuery, statusFilter, complianceFilter, kendalaFilter, rodRuleFilter, groupFilter, sortField, sortDirection]);
 
   const summaryStats = useMemo(() => {
     const totalJembatan = records.length;
@@ -311,11 +367,17 @@ export default function App() {
     let compliant = 0;
     let nonCompliant = 0;
     let unmeasured = 0;
+    let rodNonCompliant = 0;
     records.forEach((r) => {
       const { compliance } = getRecordMetrics(r);
       if (compliance === 'memenuhi') compliant += 1;
       else if (compliance === 'melebihi') nonCompliant += 1;
       else unmeasured += 1;
+
+      const rodRule = evaluateRodRule(r);
+      if (rodRule.applicable && !rodRule.isCompliant) {
+        rodNonCompliant += 1;
+      }
     });
 
     const kendalaCounts = KENDALA_OPTIONS.map((opt) => ({
@@ -340,6 +402,7 @@ export default function App() {
       compliant,
       nonCompliant,
       unmeasured,
+      rodNonCompliant,
       topKendala,
     };
   }, [records]);
@@ -358,7 +421,7 @@ export default function App() {
     existingId?: string,
     keepOpen = false,
   ) => {
-    if (!user?.uid) return;
+    if (!isAdmin) return;
     setSaving(true);
     try {
       if (existingId) {
@@ -371,7 +434,7 @@ export default function App() {
             : `Data ${data.kodeJembatan} diperbarui di Firestore.`,
         );
       } else {
-        const { queuedOffline } = await createInspection(user.uid, data);
+        const { queuedOffline } = await createInspection(data);
         if (!keepOpen) {
           setIsSheetOpen(false);
           setActiveTab('rekap');
@@ -393,6 +456,7 @@ export default function App() {
     id: string,
     data: Omit<GroundingRecord, 'id' | 'updatedAt'>,
   ) => {
+    if (!isAdmin) return;
     try {
       const { queuedOffline } = await updateInspection(id, data);
       showToast(
@@ -405,7 +469,31 @@ export default function App() {
     }
   };
 
+  const handleWorkerUpdate = async (
+    id: string,
+    payload: Pick<GroundingRecord, 'jumlahRod' | 'status' | 'kendala' | 'kendalaLainnya'>,
+  ) => {
+    if (activeRole === UserRole.USER) return;
+    const target = records.find((r) => r.id === id);
+    setSaving(true);
+    try {
+      const { queuedOffline } = await updateWorkerInspection(id, payload);
+      setEditingRecord(null);
+      setIsSheetOpen(false);
+      showToast(
+        queuedOffline
+          ? `Rod & status ${target?.kodeJembatan ?? ''} disimpan offline — sinkron otomatis saat online.`
+          : `Rod & status ${target?.kodeJembatan ?? ''} berhasil diperbarui.`,
+      );
+    } catch (err) {
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleDeleteRecord = async (id: string) => {
+    if (!isAdmin) return;
     const target = records.find((r) => r.id === id);
     try {
       const { queuedOffline } = await deleteInspection(id);
@@ -424,10 +512,10 @@ export default function App() {
   };
 
   const handleSeedSamples = async () => {
-    if (!user?.uid) return;
+    if (!isAdmin) return;
     setSaving(true);
     try {
-      const { queuedOffline } = await seedSampleInspections(user.uid);
+      const { queuedOffline } = await seedSampleInspections();
       showToast(
         queuedOffline
           ? '8 data contoh disimpan lokal (offline) — akan sinkron otomatis saat online.'
@@ -440,7 +528,123 @@ export default function App() {
     }
   };
 
+  const handleCreateUser = async (input: {
+    nama: string;
+    jabatan: string;
+    role: UserRole;
+    aktif: boolean;
+    password: string;
+  }) => {
+    if (!isAdmin) return;
+    setSavingUser(true);
+    try {
+      const { id, queuedOffline } = await createAppUser(input);
+      if (users.length === 0 && input.aktif && input.role === UserRole.ADMIN) {
+        setVerifiedUserId(id);
+        setLastUserId(id);
+      }
+      showToast(
+        queuedOffline
+          ? `Pengguna ${input.nama} disimpan offline — sinkron otomatis saat online.`
+          : `Pengguna ${input.nama} (${ROLE_META[input.role].label}) ditambahkan beserta password.`,
+      );
+    } catch (err) {
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setSavingUser(false);
+    }
+  };
+
+  const handleUpdateUser = async (
+    id: string,
+    input: {
+      nama: string;
+      jabatan: string;
+      role: UserRole;
+      aktif: boolean;
+      newPassword?: string;
+    },
+  ) => {
+    if (!isAdmin) return;
+    setSavingUser(true);
+    try {
+      const { queuedOffline } = await updateAppUser(id, input);
+      showToast(
+        queuedOffline
+          ? `Perubahan ${input.nama} disimpan offline.`
+          : `Data pengguna ${input.nama} diperbarui.`,
+      );
+    } catch (err) {
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setSavingUser(false);
+    }
+  };
+
+  const handleSetInitialPassword = async (id: string, newPassword: string) => {
+    setSavingUser(true);
+    try {
+      await setUserPassword(id, newPassword);
+    } finally {
+      setSavingUser(false);
+    }
+  };
+
+  const handleDeleteUser = async (id: string) => {
+    if (!isAdmin) return;
+    const target = users.find((u) => u.id === id);
+    setSavingUser(true);
+    try {
+      const { queuedOffline } = await deleteAppUser(id);
+      if (verifiedUserId === id) {
+        setVerifiedUserId(null);
+      }
+      showToast(
+        queuedOffline
+          ? `Pengguna ${target?.nama ?? ''} dihapus lokal.`
+          : `Pengguna ${target?.nama ?? ''} dihapus.`,
+      );
+    } catch (err) {
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setSavingUser(false);
+    }
+  };
+
+  const handleSeedDefaultUsers = async (
+    entries: Array<{
+      nama: string;
+      jabatan: string;
+      role: UserRole;
+      password: string;
+    }>,
+  ) => {
+    if (!isAdmin) return;
+    setSavingUser(true);
+    try {
+      const { queuedOffline, primaryAdminId } = await seedDefaultUsersWithPasswords(entries);
+      if (primaryAdminId) {
+        setVerifiedUserId(primaryAdminId);
+        setLastUserId(primaryAdminId);
+      }
+      showToast(
+        queuedOffline
+          ? '3 akun standar disimpan lokal.'
+          : '3 akun standar (Admin, Pekerja, Pengawas) beserta password berhasil dibuat di Firestore.',
+      );
+    } catch (err) {
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setSavingUser(false);
+    }
+  };
+
   const openNewSheet = () => {
+    if (!isAdmin) {
+      setActiveTab('users');
+      showToast('Hanya role Admin yang dapat menambah data jembatan baru.');
+      return;
+    }
     setEditingRecord(null);
     setIsSheetOpen(true);
   };
@@ -455,6 +659,7 @@ export default function App() {
     setStatusFilter('semua');
     setComplianceFilter('semua');
     setKendalaFilter('semua');
+    setRodRuleFilter('semua');
     setGroupFilter('semua');
   };
 
@@ -463,6 +668,7 @@ export default function App() {
     statusFilter !== 'semua' ||
     complianceFilter !== 'semua' ||
     kendalaFilter !== 'semua' ||
+    rodRuleFilter !== 'semua' ||
     groupFilter !== 'semua';
 
   const exportScopeLabel = hasActiveFilter
@@ -470,6 +676,7 @@ export default function App() {
     : `Semua Data (${records.length} Jembatan)`;
 
   const handleExportExcel = () => {
+    if (!canExportExcel) return;
     if (filteredRecords.length === 0) {
       showToast('Tidak ada data untuk diekspor ke Excel.');
       return;
@@ -479,6 +686,7 @@ export default function App() {
   };
 
   const handleExportPdf = () => {
+    if (!canExportPdf) return;
     if (filteredRecords.length === 0) {
       showToast('Tidak ada data untuk diekspor ke PDF.');
       return;
@@ -486,6 +694,20 @@ export default function App() {
     exportRecordsToPdf(filteredRecords, exportScopeLabel);
     showToast(`Laporan PDF (${filteredRecords.length} jembatan) berhasil diunduh.`);
   };
+
+  if (needsLoginLock) {
+    return (
+      <AccountAuthModal
+        mode="lock"
+        users={users}
+        initialUserId={lastUserId}
+        isOnline={isOnline}
+        onVerifyPassword={verifyStoredUserPassword}
+        onSetInitialPassword={handleSetInitialPassword}
+        onAuthenticated={handleAuthenticatedUser}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-100/80 text-slate-900">
@@ -504,7 +726,7 @@ export default function App() {
           {/* Zone 2: Desktop single-line nav links */}
           <nav
             aria-label="Navigasi utama"
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
           >
             <button
               type="button"
@@ -517,25 +739,45 @@ export default function App() {
             >
               Data Lapangan
             </button>
-            <button
-              type="button"
-              onClick={openNewSheet}
-              disabled={!user}
-              className="border-b-2 border-transparent py-5 transition-colors hover:text-slate-900 disabled:opacity-40 whitespace-nowrap shrink-0"
-            >
-              Input Cepat
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('analitik')}
-              className={`border-b-2 py-5 transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'analitik'
-                  ? 'border-blue-700 font-semibold text-blue-700'
-                  : 'border-transparent hover:text-slate-900'
-              }`}
-            >
-              Analitik Kendala
-            </button>
+            {canViewAnalytics && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('analitik')}
+                className={`border-b-2 py-5 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'analitik'
+                    ? 'border-blue-700 font-semibold text-blue-700'
+                    : 'border-transparent hover:text-slate-900'
+                }`}
+              >
+                Analitik Kendala
+              </button>
+            )}
+            {canViewLaporan && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('laporan')}
+                className={`border-b-2 py-5 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'laporan'
+                    ? 'border-blue-700 font-semibold text-blue-700'
+                    : 'border-transparent hover:text-slate-900'
+                }`}
+              >
+                Laporan
+              </button>
+            )}
+            {canViewUserDashboard && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('users')}
+                className={`border-b-2 py-5 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'users'
+                    ? 'border-blue-700 font-semibold text-blue-700'
+                    : 'border-transparent hover:text-slate-900'
+                }`}
+              >
+                User Dashboard
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setActiveTab('panduan')}
@@ -545,13 +787,13 @@ export default function App() {
                   : 'border-transparent hover:text-slate-900'
               }`}
             >
-              Panduan Standar
+              Panduan
             </button>
           </nav>
 
           {/* Zone 3: 1 Primary Action */}
           <div className="shrink-0">
-            {user ? (
+            {isAdmin ? (
               <button
                 type="button"
                 onClick={openNewSheet}
@@ -560,16 +802,28 @@ export default function App() {
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 Input Data
               </button>
-            ) : (
+            ) : canViewUserDashboard ? (
               <button
                 type="button"
-                onClick={() => void handleSignIn()}
-                disabled={!authReady || signingIn}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0 md:min-h-[40px] md:px-4"
+                onClick={() => setActiveTab('users')}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 md:min-h-[40px] md:px-4"
               >
-                <LogIn className="h-4 w-4" aria-hidden="true" />
-                {signingIn ? 'Masuk...' : 'Masuk Google'}
+                <Users className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                {ROLE_META[activeRole].label}
               </button>
+            ) : hasPasswordProtectedUsers ? (
+              <button
+                type="button"
+                onClick={handleLockSession}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 md:min-h-[40px] md:px-4"
+              >
+                <LogOut className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                Keluar
+              </button>
+            ) : (
+              <span className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0 md:min-h-[40px] md:px-4">
+                {ROLE_META[activeRole].label}
+              </span>
             )}
           </div>
         </div>
@@ -577,95 +831,7 @@ export default function App() {
 
       {/* Main Content Container (pb-20 on mobile for Android Bottom Nav clearance) */}
       <main className="mx-auto max-w-[1360px] space-y-5 px-4 pb-20 pt-4 sm:px-6 md:pb-10 md:pt-6 lg:px-8">
-        {/* Auth Gate Loading */}
-        {!authReady && (
-          <div className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center">
-            <p className="text-sm font-medium text-slate-600">Menghubungkan ke Firebase...</p>
-          </div>
-        )}
-
-        {/* Auth Gate: Android Sign-In Card */}
-        {authReady && !user && (
-          <section className="mx-auto max-w-md rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-xs sm:p-8">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-700">
-              <Database className="h-7 w-7" aria-hidden="true" />
-            </div>
-            <h1 className="mt-4 text-xl font-extrabold tracking-tight text-slate-900">
-              Pendataan Grounding Jembatan Kabel 20kV
-            </h1>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              Masuk dengan akun Google untuk menyimpan dan menyinkronkan data lapangan ke database Firestore secara real-time.
-            </p>
-            <div className="mt-3 text-xs text-slate-500">
-              Project <span className="font-mono font-semibold text-slate-700">grounding-f8642</span> · Database{' '}
-              <span className="font-mono font-semibold text-slate-700">grounding</span>
-            </div>
-
-            {authError && (
-              <div
-                role="alert"
-                className="mt-4 space-y-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-left text-xs text-rose-900"
-              >
-                <div className="flex items-start gap-2 font-semibold">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
-                  <span>{authError}</span>
-                </div>
-
-                {authErrorCode === 'auth/unauthorized-domain' && (
-                  <div className="space-y-2 border-t border-rose-200/80 pt-2.5 text-slate-700">
-                    <p className="leading-relaxed">
-                      Tambahkan domain Vercel Anda ke daftar <strong>Authorized domains</strong> di Firebase Console:
-                    </p>
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-white px-3 py-2">
-                      <code className="truncate font-mono text-xs font-semibold text-slate-900">
-                        {typeof window !== 'undefined' ? window.location.hostname : ''}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyHostname()}
-                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 shrink-0"
-                      >
-                        <Copy className="h-3 w-3" aria-hidden="true" />
-                        {copiedDomain ? 'Tersalin' : 'Salin'}
-                      </button>
-                    </div>
-                    <a
-                      href="https://console.firebase.google.com/project/grounding-f8642/authentication/settings"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-[36px] items-center gap-1.5 font-semibold text-blue-700 hover:underline"
-                    >
-                      <span>Buka Authentication Settings (grounding-f8642)</span>
-                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    </a>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void handleSignIn()}
-              disabled={signingIn || !isOnline}
-              className="mt-6 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white transition-transform hover:bg-blue-800 active:scale-[0.98] disabled:opacity-50"
-            >
-              <LogIn className="h-4 w-4" aria-hidden="true" />
-              {!isOnline
-                ? 'Butuh Koneksi untuk Masuk Pertama Kali'
-                : signingIn
-                  ? 'Memproses Masuk...'
-                  : 'Masuk dengan Akun Google'}
-            </button>
-
-            <div className="mt-3">
-              <PWAInstallButton variant="card" />
-            </div>
-          </section>
-        )}
-
-        {/* Authenticated Android & Desktop Workspace */}
-        {authReady && user && (
-          <>
+        <>
             {/* PWA Install Banner (auto-hides once installed) */}
             <PWAInstallButton
               variant="banner"
@@ -692,7 +858,7 @@ export default function App() {
                     {!isOnline
                       ? syncMeta.pendingCount > 0
                         ? `Mode Offline — ${syncMeta.pendingCount} perubahan tersimpan lokal & akan sinkron otomatis saat online.`
-                        : 'Mode Offline — Anda tetap dapat membaca, menambah, mengubah data, & ekspor PDF/Excel. Sinkronisasi berjalan otomatis saat online.'
+                        : 'Mode Offline — Anda tetap dapat melihat dan memperbarui data sesuai hak akses. Sinkronisasi berjalan otomatis saat online.'
                       : `Menyinkronkan ${syncMeta.pendingCount > 0 ? syncMeta.pendingCount : ''} perubahan lokal ke database Firestore...`}
                   </span>
                 </div>
@@ -708,16 +874,34 @@ export default function App() {
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
                   <span>Standar ≤ {STANDAR_OHM.toFixed(2)} Ω</span>
                   <span aria-hidden="true">·</span>
-                  <span className="truncate font-medium text-slate-700">{user.email}</span>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleSignOut()}
-                    className="inline-flex items-center gap-1 font-semibold text-slate-600 hover:text-rose-700"
-                  >
-                    <LogOut className="h-3 w-3" aria-hidden="true" />
-                    Keluar
-                  </button>
+                  <span className="font-medium text-slate-700">
+                    {activeUser.nama} ({ROLE_META[activeRole].label})
+                  </span>
+                  {canViewUserDashboard && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('users')}
+                        className="font-semibold text-blue-700 hover:underline"
+                      >
+                        User Dashboard
+                      </button>
+                    </>
+                  )}
+                  {hasPasswordProtectedUsers && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={handleLockSession}
+                        className="inline-flex items-center gap-1 font-semibold text-slate-600 hover:text-slate-900"
+                      >
+                        <LogOut className="h-3 w-3" aria-hidden="true" />
+                        Keluar
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -727,22 +911,26 @@ export default function App() {
                   variant="compact"
                   onInstalled={() => showToast('Aplikasi berhasil dipasang di perangkat!')}
                 />
-                <button
-                  type="button"
-                  onClick={handleExportExcel}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-700/20 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 sm:flex-none whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                  Excel ({filteredRecords.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExportPdf}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-900 transition-colors hover:bg-slate-50 sm:flex-none whitespace-nowrap"
-                >
-                  <FileText className="h-4 w-4 text-rose-700" aria-hidden="true" />
-                  PDF ({filteredRecords.length})
-                </button>
+                {canExportExcel && (
+                  <button
+                    type="button"
+                    onClick={handleExportExcel}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-700/20 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 sm:flex-none whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                    Excel ({filteredRecords.length})
+                  </button>
+                )}
+                {canExportPdf && (
+                  <button
+                    type="button"
+                    onClick={handleExportPdf}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-900 transition-colors hover:bg-slate-50 sm:flex-none whitespace-nowrap"
+                  >
+                    <FileText className="h-4 w-4 text-rose-700" aria-hidden="true" />
+                    PDF ({filteredRecords.length})
+                  </button>
+                )}
               </div>
             </div>
 
@@ -769,18 +957,34 @@ export default function App() {
             {/* Tab: Rekapitulasi / Data Lapangan */}
             {activeTab === 'rekap' && (
               <div className="space-y-4">
-                {/* Android 2-col Metric Grid / Desktop 4-col Strip */}
+                {/* Android 2-col Metric Grid / Desktop 4-col Strip (Hidden for Pekerja) */}
+                {canViewSummary && (
                 <section
                   aria-label="Ringkasan Data Grounding"
                   className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4"
                 >
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
                     <div className="text-xs font-semibold text-slate-500">Total Jembatan</div>
-                    <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900 sm:text-3xl">
-                      {summaryStats.totalJembatan}
+                    <div className="mt-1.5 flex items-baseline gap-2">
+                      <span className="font-mono text-2xl font-bold tabular-nums text-slate-900 sm:text-3xl">
+                        {summaryStats.totalJembatan}
+                      </span>
+                      {summaryStats.rodNonCompliant > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRodRuleFilter((prev) =>
+                              prev === 'tidak_sesuai' ? 'semua' : 'tidak_sesuai',
+                            )
+                          }
+                          className="font-mono text-[11px] font-semibold tabular-nums text-rose-700 hover:underline"
+                        >
+                          {summaryStats.rodNonCompliant} rod ≠ aturan
+                        </button>
+                      )}
                     </div>
                     <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500">
-                      {summaryStats.totalBentang} m · {summaryStats.totalRod} rod
+                      {summaryStats.totalBentang} cm · {summaryStats.totalRod} rod
                     </div>
                   </div>
 
@@ -826,6 +1030,7 @@ export default function App() {
                     </div>
                   </div>
                 </section>
+                )}
 
                 {/* Android Search & Filter Chips */}
                 <section
@@ -908,6 +1113,19 @@ export default function App() {
                             Kendala: {opt}
                           </option>
                         ))}
+                      </select>
+
+                      <select
+                        aria-label="Filter aturan jumlah rod"
+                        value={rodRuleFilter}
+                        onChange={(e) => setRodRuleFilter(e.target.value as RodRuleFilter)}
+                        className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 focus:border-blue-700 focus:outline-none sm:flex-none"
+                      >
+                        <option value="semua">Semua Aturan Rod</option>
+                        <option value="tidak_sesuai">
+                          Rod Tidak Sesuai ({summaryStats.rodNonCompliant})
+                        </option>
+                        <option value="sesuai">Rod Sesuai (4 / 2)</option>
                       </select>
 
                       {hasActiveFilter && (
@@ -1004,10 +1222,12 @@ export default function App() {
                   records={filteredRecords}
                   totalRecordsCount={records.length}
                   loading={loadingRecords}
+                  userRole={activeRole}
                   sortField={sortField}
                   sortDirection={sortDirection}
                   onSort={handleSort}
                   onInlineUpdate={handleInlineUpdate}
+                  onWorkerUpdate={handleWorkerUpdate}
                   onOpenFullEdit={openFullEdit}
                   onDelete={handleDeleteRecord}
                   onOpenNewForm={openNewSheet}
@@ -1017,10 +1237,11 @@ export default function App() {
               </div>
             )}
 
-            {/* Tab: Analitik Kendala */}
-            {activeTab === 'analitik' && (
+            {/* Tab: Analitik Kendala (Hidden for Pekerja) */}
+            {canViewAnalytics && activeTab === 'analitik' && (
               <AnalyticsView
                 records={records}
+                userRole={activeRole}
                 onFilterByKendala={(kendala) => {
                   setStatusFilter(ConnectionStatus.DISCONNECTED);
                   setKendalaFilter(kendala);
@@ -1030,33 +1251,39 @@ export default function App() {
               />
             )}
 
-            {/* Tab: Laporan & Ekspor Mobile Center */}
-            {activeTab === 'laporan' && (
+            {/* Tab: Laporan & Ekspor Mobile Center (Hidden for Pekerja; PDF-only for Pengawas) */}
+            {canViewLaporan && activeTab === 'laporan' && (
               <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200 bg-white p-5">
                   <h2 className="text-base font-bold text-slate-900">
                     Ekspor Laporan Lapangan
                   </h2>
                   <p className="mt-1 text-sm text-slate-500">
-                    Unduh laporan hasil ukur F1a–F2b dan rekap kendala ({filteredRecords.length} jembatan). Berjalan penuh meskipun sedang offline.
+                    {canExportExcel
+                      ? `Unduh laporan hasil ukur F1a–F2b dan rekap kendala (${filteredRecords.length} jembatan). Berjalan penuh meskipun sedang offline.`
+                      : `Unduh laporan PDF hasil ukur F1a–F2b dan rekap kendala (${filteredRecords.length} jembatan). Berjalan penuh meskipun sedang offline.`}
                   </p>
-                  <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      onClick={handleExportExcel}
-                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-800"
-                    >
-                      <FileSpreadsheet className="h-5 w-5" aria-hidden="true" />
-                      Unduh Excel (.xlsx)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleExportPdf}
-                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white hover:bg-slate-800"
-                    >
-                      <FileText className="h-5 w-5" aria-hidden="true" />
-                      Unduh Laporan PDF
-                    </button>
+                  <div className={`mt-4 grid grid-cols-1 gap-3 ${canExportExcel ? 'sm:grid-cols-2' : ''}`}>
+                    {canExportExcel && (
+                      <button
+                        type="button"
+                        onClick={handleExportExcel}
+                        className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-800"
+                      >
+                        <FileSpreadsheet className="h-5 w-5" aria-hidden="true" />
+                        Unduh Excel (.xlsx)
+                      </button>
+                    )}
+                    {canExportPdf && (
+                      <button
+                        type="button"
+                        onClick={handleExportPdf}
+                        className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white hover:bg-slate-800"
+                      >
+                        <FileText className="h-5 w-5" aria-hidden="true" />
+                        Unduh Laporan PDF
+                      </button>
+                    )}
                   </div>
 
                   <div className="mt-4 border-t border-slate-100 pt-4 space-y-2.5">
@@ -1065,7 +1292,7 @@ export default function App() {
                       onInstalled={() => showToast('Aplikasi Grounding 20kV berhasil dipasang!')}
                     />
 
-                    {records.length === 0 && (
+                    {isAdmin && records.length === 0 && (
                       <button
                         type="button"
                         onClick={() => void handleSeedSamples()}
@@ -1082,18 +1309,50 @@ export default function App() {
               </div>
             )}
 
-            {/* Tab: Panduan Standar (Desktop) */}
+            {/* Tab: User Dashboard (Hidden for Pengawas) */}
+            {canViewUserDashboard && activeTab === 'users' && (
+              <UserDashboardView
+                users={users}
+                loadingUsers={loadingUsers}
+                activeUser={activeUser}
+                activeRole={activeRole}
+                savingUser={savingUser}
+                onRequestSwitchUser={(user) => setSwitchTargetUser(user)}
+                onLockSession={handleLockSession}
+                onCreateUser={handleCreateUser}
+                onUpdateUser={handleUpdateUser}
+                onDeleteUser={handleDeleteUser}
+                onSeedDefaultUsers={handleSeedDefaultUsers}
+              />
+            )}
+
+            {/* Tab: Panduan Standar */}
             {activeTab === 'panduan' && <StandardsGuideView />}
-          </>
-        )}
+        </>
       </main>
+
+      {/* Switch User / Set Initial Password Modal */}
+      {switchTargetUser && (
+        <AccountAuthModal
+          mode="switch"
+          users={[switchTargetUser]}
+          initialUserId={switchTargetUser.id}
+          isOnline={isOnline}
+          onVerifyPassword={verifyStoredUserPassword}
+          onSetInitialPassword={handleSetInitialPassword}
+          onAuthenticated={handleAuthenticatedUser}
+          onClose={() => setSwitchTargetUser(null)}
+        />
+      )}
 
       {/* Android Material 3 Bottom Sheet for Input & Edit Cepat */}
       <QuickEntrySheet
         isOpen={isSheetOpen}
+        userRole={activeRole}
         editingRecord={editingRecord}
         saving={saving}
         onSave={handleSaveRecord}
+        onWorkerSave={handleWorkerUpdate}
         onClose={() => {
           setIsSheetOpen(false);
           setEditingRecord(null);
@@ -1101,23 +1360,27 @@ export default function App() {
       />
 
       {/* Android Bottom Navigation Bar (Fixed on mobile, 56px tall, <= 15% sticky cap with 48px top bar) */}
-      {authReady && user && (
-        <nav
-          aria-label="Navigasi bawah mobile"
-          className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden"
+      <nav
+        aria-label="Navigasi bawah mobile"
+        className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden"
+      >
+        <div
+          className={`grid h-14 items-center ${
+            isAdmin ? 'grid-cols-5' : canViewLaporan && canViewUserDashboard ? 'grid-cols-4' : 'grid-cols-3'
+          }`}
         >
-          <div className="grid h-14 grid-cols-4 items-center">
-            <button
-              type="button"
-              onClick={() => setActiveTab('rekap')}
-              className={`flex h-full flex-col items-center justify-center gap-0.5 ${
-                activeTab === 'rekap' ? 'text-blue-700' : 'text-slate-500'
-              }`}
-            >
-              <ClipboardList className="h-5 w-5" aria-hidden="true" />
-              <span className="text-[11px] font-semibold tracking-tight">Data</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('rekap')}
+            className={`flex h-full flex-col items-center justify-center gap-0.5 ${
+              activeTab === 'rekap' ? 'text-blue-700' : 'text-slate-500'
+            }`}
+          >
+            <ClipboardList className="h-5 w-5" aria-hidden="true" />
+            <span className="text-[11px] font-semibold tracking-tight">Data</span>
+          </button>
 
+          {isAdmin && (
             <button
               type="button"
               onClick={openNewSheet}
@@ -1126,7 +1389,9 @@ export default function App() {
               <PlusCircle className="h-5 w-5" aria-hidden="true" />
               <span className="text-[11px] font-bold tracking-tight">Input</span>
             </button>
+          )}
 
+          {canViewAnalytics && (
             <button
               type="button"
               onClick={() => setActiveTab('analitik')}
@@ -1137,7 +1402,9 @@ export default function App() {
               <BarChart3 className="h-5 w-5" aria-hidden="true" />
               <span className="text-[11px] font-semibold tracking-tight">Analitik</span>
             </button>
+          )}
 
+          {canViewLaporan && (
             <button
               type="button"
               onClick={() => setActiveTab('laporan')}
@@ -1145,12 +1412,38 @@ export default function App() {
                 activeTab === 'laporan' ? 'text-blue-700' : 'text-slate-500'
               }`}
             >
-              <BookOpen className="h-5 w-5" aria-hidden="true" />
+              <FileText className="h-5 w-5" aria-hidden="true" />
               <span className="text-[11px] font-semibold tracking-tight">Laporan</span>
             </button>
-          </div>
-        </nav>
-      )}
+          )}
+
+          {!canViewLaporan && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('panduan')}
+              className={`flex h-full flex-col items-center justify-center gap-0.5 ${
+                activeTab === 'panduan' ? 'text-blue-700' : 'text-slate-500'
+              }`}
+            >
+              <BookOpen className="h-5 w-5" aria-hidden="true" />
+              <span className="text-[11px] font-semibold tracking-tight">Panduan</span>
+            </button>
+          )}
+
+          {canViewUserDashboard && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('users')}
+              className={`flex h-full flex-col items-center justify-center gap-0.5 ${
+                activeTab === 'users' ? 'text-blue-700' : 'text-slate-500'
+              }`}
+            >
+              <Users className="h-5 w-5" aria-hidden="true" />
+              <span className="text-[11px] font-semibold tracking-tight">User</span>
+            </button>
+          )}
+        </div>
+      </nav>
     </div>
   );
 }
